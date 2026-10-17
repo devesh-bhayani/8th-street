@@ -1,0 +1,11 @@
+{
+  "dataset": "jsu2-fbtj",
+  "out": "data/raw/od_2024_targets_oadata.csv",
+  "state": "data/raw/od_2024_targets_oadata.state.json",
+  "select": "timestamp,day_of_week,hour_of_day,origin_station_complex_id,origin_station_complex_name,destination_station_complex_id,destination_station_complex_name,estimated_average_ridership",
+  "where_prefix": "(origin_station_complex_id = 16 or origin_station_complex_id = 167 or origin_station_complex_id = 602 or origin_station_complex_id = 623 or destination_station_complex_id = 16 or destination_station_complex_id = 167 or destination_station_complex_id = 602 or destination_station_complex_id = 623)",
+  "month_column": "hour_of_day",
+  "months": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+  "page_size": 10000,
+  "pause": 0.3
+}
