@@ -1,0 +1,12 @@
+{
+  "dataset": "q9nv-uegs",
+  "out": "data/raw/sched_2025_broadway_seg.csv",
+  "state": "data/raw/sched_2025_broadway_seg.state.json",
+  "select": "service_date,train_id,line,trip_line,direction,stop_order,gtfs_stop_id,arrival_time,departure_time,date_difference,revenue_service,path_id,origin_gtfs_stop_id,destination_gtfs_stop_id",
+  "where_prefix": "(gtfs_stop_id in ('R14','R14N','R14S','R15','R15N','R15S','R16','R16N','R16S','R17','R17N','R17S','R18','R18N','R18S','R19','R19N','R19S','R20','R20N','R20S','R21','R21N','R21S','R22','R22N','R22S','R23','R23N','R23S','R24','R24N','R24S','R25','R25N','R25S','R26','R26N','R26S','R27','R27N','R27S','R28','R28N','R28S','R29','R29N','R29S')) and (trip_line in ('N','Q','R','W'))",
+  "months": [
+    "all"
+  ],
+  "page_size": 50000,
+  "pause": 0.3
+}

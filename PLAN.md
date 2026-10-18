@@ -11,7 +11,7 @@
 The premise "the N doesn't stop at 8th Street" needs a small but important correction:
 
 - **There *is* a station on the campus: `8 St–NYU`** (right by Weinstein Hall / the Tisch building on Broadway). It sits on the **BMT Broadway Line** — the *same physical line the N runs on*.
-- **The N *physically passes through* 8 St–NYU** but, on **weekdays**, it is designated an **express** service through Lower Manhattan (34th St → Canal St), so it rides the *express tracks* and **skips** the station.
+- **The N *physically passes through* 8 St–NYU** but, on **weekdays**, it runs a **limited pattern** on the BMT Broadway — it stops at 34th St and 14th St (transfer hubs) and skips everything below 14th St (8 St, Prince, Canal, City Hall), riding the *express tracks* through the local stations.
 - The **W** and **R** are **local** services and **do stop** at 8 St–NYU on weekdays.
 - On **weekends and late nights**, the N runs **local** and **does stop** at 8 St–NYU.
 
@@ -59,18 +59,43 @@ That is a genuinely interesting research question, and it's the inverse of the v
 
 ---
 
-## 2. Why the N Doesn't Stop Today (the mechanism, for the writeup)
+## 2. Why the N Doesn't Stop Today (the verified world, 2024–2026)
 
-| Fact | Detail | Source |
-|------|--------|--------|
-| 8 St–NYU line | **BMT Broadway Line** (a *local* station) | Wikipedia: 8 St–NYU |
-| N weekday pattern | **Express** 34th St–Herald Sq → Canal St (skips 8 St–NYU, W 4 St) | Wikipedia: N service |
-| N weekend / night | **Local** → *stops* at 8 St–NYU | Wikipedia: N service |
-| W / R weekday | **Local** on BMT Broadway → *stop* at 8 St–NYU | Wikipedia: BMT Broadway Line |
-| 8 St–NYU layout | Local platform (Q, pre-reroute) + **express tracks "N/Q do not stop here"** | Wikipedia: 8 St–NYU station layout |
-| W 4 St–Wash Sq | **IND** 6th+8th Ave *express* station (A/C/E + B/D/F/M); N comes down 6th Ave | Wikipedia: W 4 St |
+Everything in this section is **measured from MTA data** (2024 + 2025 + 2026 schedule files, GTFS feeds, 3 yrs of OD, hourly ridership) — not Wikipedia.
 
-**Historical note (great for the story):** the pattern has flipped before. In **2010** the W was cut and the N was made *local north of Canal at all times*; in **2016** the MTA restored the pre-2010 pattern (N express in Manhattan, W local) ahead of the Q's move to the **Second Avenue** line; in **2018–19** the N temporarily ran local again. So "the N stops at 8th St" is **operationally feasible and has precedent** — it's a pure policy/scheduling lever.
+| Route | 8 St–NYU service (measured) | Detail |
+|---|---|---|
+| **N** (Astoria ↔ Coney Island, full train — every month of 2024, 2025, 2026) | **A LIMITED pattern on BMT Broadway in weekday day: stops Times Sq + 34 St + 14 St (~98–100%); skips everything below 34 St — 8 St–NYU, Prince, Canal, City Hall.** Local through 8 St at night + most of weekends. | Trip-level share of N trips stopping 8 St–NYU: **weekday day 2024 1.4–1.6% · 2025 1.5–2.6% · 2026 2.3–2.9%** (that sliver = a local tail running 14 St→8 St→Prince) · **night 72.4% / 73.9% / 69.3%** · **weekend ≈95% / ≈90% / 87%**. In the mid-2026 re-plan (Schedule File 22, July) the weekday-day N **gained a Canal stop** — but **8 St + Prince are still skipped** (Oct-2026 GTFS: downtown pattern 14 St→Canal). |
+| **W** (Astoria ↔ Whitehall all of 2024, 2025, and 2026 Jan–Jul; **the 44-stop monster from the mid-2026 re-plan** — 86 St → West End → 4th/3rd Av → Broadway all-local → Times Sq → 7th Av → Astoria; visible only in the Oct-2026 live GTFS) | **Local at 8 St every weekday of every year** (100% of W trips call 8 St every month of 2024, 2025, 2026 — steady state); weekend W mostly short-turns on the West End and barely reaches 8 St | 2024: 46,871 wd / 372 we calls at 8 St · 2025: 45,941 / 992 · 2026 (Jan–Jul): 185.3/day wd, 0 we. Logged `Line='N'`, `Trip Line='W'`. The monster's all-local Broadway run leaves the W's 8 St role unchanged — only its geometry + weekend mix changed. |
+| **R** (Forest Hills ↔ Bay Ridge; Brooklyn/Queens local) | **Local at 8 St all day, all week** | 258 calls/day wd, 174 we (2026); 66,437 weekday calls in 2024. The "all-Q/B termini" are short-turns — it always transits the Broadway Line. |
+| **Q** (96 St (Brooklyn) ↔ Coney Island, 34 stops; local through 8 St on the full pattern) | **Never goes below 14 St in weekday day — short-turns** (S-bound ends at 14 St: 85.5% of day S-trips; N-bound ends at 57 St: 85.3%) → **zero 8 St calls in weekday day**. Night: ~65% of Q trips run the full local through 8 St; weekend day ~5%. | 2024: Q calls at 8 St = 10,204 weekday (**all at night**) / 4,273 weekend (80% at night). Even short-turned, the origin/dest fields still say Q05/D43. MTA's own entrance data: **8 St–NYU "Daytime Routes" = "R W" only** — while 14 St = "4 5 6 L N Q R W". |
+
+**So the honest baseline:** the campus gets **W + R all-day local service (≈ 2–6 min headway) + N and Q at night + N most of weekends** — and in weekday day the **only** trains that stop at 8 St–NYU are **R and W** (confirmed by the MTA's own station-entrance dataset). The gap is **weekday daytime N (+ Q) service** — the train the owner currently rides (D to W 4 St) and the one he'd naturally catch. The platform, tracks, and entrances already exist: making the N stop is a **scheduling/service-pattern change, not construction** — cheap to try, reversible. The only cost is dwell time added to every N rider (N = the longest BMT train, Queens-end to Queens-end).
+
+### The verified history (why "it used to stop / it just changed" is NOT the story)
+
+| When | What happened | Effect on 8 St |
+|---|---|---|
+| 2010 / 2016 / 2018–19 (history) | N made local, then restored to express, then local again | precedent that the lever works |
+| **2024 · 2025 · 2026 (all measured, month by month)** | **N = Astoria ↔ Coney Island (full route, every month of all three years); W = Astoria ↔ Whitehall (every month); Q = 96 St ↔ Coney Island.** No month in any file shows a different route identity. | **None.** In weekday day the N/Q skip 8 St in *every month of every year* — a 3-year steady state, pinned three times over (2024 ≈ 2025 on every metric; 2026 Jan–Jul identical). |
+| **mid-2026 re-plan** (Schedule File Number jumps 1 → 22 in July 2026 — **after** the 07/16 end of the Socrata 2026 file; first visible in the Oct-2026 live GTFS) | **W reconfigured into the 44-stop monster** (86 St → West End → 4th/3rd Av → all-local Broadway → Times Sq → 7th Av → Astoria); **the N gains a weekday-day Canal stop** | **None.** W stays 100% local at 8 St on every weekday; the N still skips 8 St + Prince in weekday day (GTFS: downtown pattern 14 St→Canal). The "W monster from 2026-01-01" claim was a misread of confusing republished timetables — corrected by the 2026 W forensics (all 7 months on disk: Astoria↔Whitehall, median 24 stops, 100% at 8 St). |
+| **2026-05-17** | The "reconfiguration" the owner noticed (confusing MTA republished timetable) | **None** — Session 2 proved it a null result on the schedule side |
+
+### Findings so far (Sessions 1–3 + resume) — read these before anything else
+
+1. **Double null result.** Two candidate natural experiments, both dead: (a) the May 17, 2026 change left the N's 8 St pattern byte-identical (schedule side); (b) 3 years of monthly OD at all 4 target complexes show **no structural break in any month** (OD side).
+2. **3+ year steady state, pinned three times.** The 2025 full-year file (365 days, monthly) + the 2024 twin (full year) + the 2026 file (Jan 1–Jul 16) all show the same route identities (N Astoria↔Coney Island; W Astoria↔Whitehall; Q 96 St↔Coney Island) and smooth seasonality only in 8 St call patterns. **The skip is a standing policy decision, not an accident and not a recent change.** The 2024 twin matches 2025 on every metric (N trips 96,558 vs 96,308; 8 St weekday calls 11,929 vs 12,323; pattern shares within 1–2 pts). Publishable framing: *"The MTA re-planned the Broadway Line in mid-2026 and never touched the 8 St skip; the skip has been unchanged for 3+ years — here's exactly what it would take."*
+3. **7-day OD snapshots.** data.ny.gov OD holds one ~7-day chunk per month (12/12/8 chunks in 2024/2025/2026) — month-over-month snapshot series is the available resolution; per-day within-chunk is valid.
+4. **The complex-name marker was a red herring** (`8 St-NYU (R,W)` byte-identical all 3 years).
+5. **`Trip Line` ≠ `Line`** (W runs under `Line='N'`) — cost one silent analysis error.
+6. **First latent-demand numbers exist** (v1, §5 Phase 3): making the N local weekday-day adds **≈ +6.0k boardings/day** at 8 St (S3 "station-parity"; range +2.2k floor → +6.3k peak-weighted) ≈ **+48%** on current weekday volume. This is the Wolk-inverse: the demand he explicitly excluded.
+7. **The "why" is now fully measured** — the N's BMT Broadway limited-stop pattern (trip-level, 2024+2025+2026): **weekday day** stops Times Sq/34 St/14 St at ~98–100% and skips 28 St/23 St (~1–2.5%), **8 St–NYU + Prince (~1.5–2.9%)**, Canal/City Hall (0–2.1%); **night** flips to local through 8 St + Prince (69–74%) with Canal/City Hall 57–61%; **weekends** local through 8 St + Prince (87–95%) but skips Canal/City Hall on ~95% of weekend-day trips. **8 St–NYU is a local-only station the MTA has never served with the N in weekday day — for 3+ measured years.** (Track-geometry mechanics are inferred; the percentages are solid.)
+8. **Q mystery solved.** Q = 96 St (Brooklyn, IND Second Av) ↔ Coney Island, 34 stops, local through 8 St on the full pattern — but in weekday day it **short-turns** (S-bound ends at 14 St: 85.5% of day S-trips; N-bound ends at 57 St: 85.3%) and never goes below 14 St; at night/weekend it runs through 8 St. **MTA's own entrance data confirms: 8 St–NYU "Daytime Routes" = "R W" only.** This is the cleanest possible statement of the owner's problem.
+9. **W-monster date corrected.** The "W monster from 2026-01-01" claim was wrong: the 8.4 GB 2026 file (2026-01-02..07-16) shows W = Astoria↔Whitehall (~98% of trips, paths N..S72R/N..N72R) with **100% of trips calling 8 St every month, median 24 stops** — no monster route exists anywhere in it. The monster is a **mid-2026 (post-07/16) re-plan event**, first visible in the Oct-2026 live GTFS feed. (PLAN §2 + dictionary corrected.)
+10. **Hourly ridership 2025–2026 analyzed** (522,098 rows, 4 target complexes; dataset `5wq4-mkjj`). 2025 totals match independent MTA daily-ridership refs ~100%. Two results: (a) the **OMNY transition is the big 2026 data change** — OMNY share climbs ~91–96% (2025-11) → 99.7–99.9% (mid-2026), the MetroCard phase-out, so raw 2026-vs-2025 YoY on hourly totals is distorted (8 St *looks* +70–77%; splitting by payment method shows a real OMNY growth component, direction-corroborated by the more-mute OD +0–23%); (b) the **student lens is flat** — OMNY-Students = 2.5–2.8% of 8 St boardings, comparable to the neighbors; 8 St is *not* an outlier student-fare station by this metric.
+11. **The 8 St skip is not 100% — the MTA already publishes a local sliver.** In all three years ~1.4–2.9% of weekday-day N trips stop at 8 St–NYU. The full 2026 scan (`n_trips_2026_report.txt`) identifies them: full-route Astoria↔Coney Island trains on distinct path ids (N..N34R / N..S36R / N..S27R / …) running a **"local through Prince" pattern** — 100% of the sliver call 28 St/23 St/14 St/8 St/Prince, Canal still skipped. The skip is a ~97% majority pattern, and you've probably *seen* the sliver (≈1 in 40 weekday-day N).
+
+**Reframe:** the ask is a *deliberate service change* the MTA has consciously declined to make twice. The project's job is to quantify both sides of that decision (access gained vs. system time cost) so the case stands on numbers, not vibes.
 
 **Fun detail for the narrative:** when **W 4 St–Washington Square** was built, **NYU asked for purple tile bands** (NYU's color). The city refused to protect the IND color-coding system. The campus has literally *begged* the subway for a stop for a century.
 
@@ -78,7 +103,7 @@ That is a genuinely interesting research question, and it's the inverse of the v
 
 | Asset | What it is | Pattern / access |
 |---|---|---|
-| **8 St–NYU** (BMT Broadway, local platform) | The station in question | **Weekday: W + R stop; N + Q express → skip.** **Weekend/late night: N runs local → stops** (Q's weekend pattern to verify in GTFS) |
+| **8 St–NYU** (BMT Broadway, local platform) | The station in question | **Weekday: W + R stop; N + Q limited/short-turned → skip** (verified 2024–2026; MTA entrance data: Daytime Routes = "R W"). **Night: N + Q run local → stop** (~65–74%). **Weekends: N stops ~87–95%; Q runs it ~5% day / ~65% night** |
 | **W 4 St–Washington Square** (IND express) | A/C/E + B/D/F/M — the "up to midtown" option that doesn't need the N | ~5-min walk across the square |
 | **14 St–Union Square** | B/D/F/M (IND) + W/R/Q (BMT structure) — the all-lines hub | ~7–8-min walk up Broadway; exact line mix per structure to verify in GTFS |
 | **NYU shuttle hub, 715 Broadway** | All campus routes; **adjacent to 8 St–NYU** (Broadway b/w Washington Pl & Waverly Pl) | **7am–midnight, TERM-TIME ONLY** — no summer/break service; Route W-only weekends |
@@ -123,8 +148,10 @@ The post you saw (Oct 1 2026, ~615K views, picked up by Curbed + Fox 5) is by **
 
 | Dataset | What it gives us | Why it matters | Status |
 |---------|-----------------|----------------|--------|
-| **MTA Subway OD Estimate** (`28vm-gjqr`) | Trips between station pairs, by hour + day-of-week, monthly avg (≈4M/weekday) | The backbone of "who trips where" + counterfactual routing | ✅ public (2026 edition live) |
-| **MTA Subway Hourly Ridership** (`wujg-7c2s`, 2020–2024 + 2025) | Entries per **station complex** per hour, by fare class **incl. *students*** + payment method (OMNY/MetroCard) | Boarding demand at 8 St–NYU **and a student-specific lens** | ✅ public (121M rows) |
+| **MTA Subway OD Estimate** (2026: `28vm-gjqr`; 2025: `y2qv-fytt`; 2024: `jsu2-fbtj`) | Trips between station pairs, by hour + day-of-week. **⚠️ One ~7-day snapshot per month** (12/12/8 chunks) — MoM snapshot series is the resolution | The backbone of "who trips where"; the 3-yr steady-state evidence (✅ pulled for the 4 target complexes) |
+| **MTA Subway Schedules** (2026: `g8es-h7gb` ✅ 8.4 GB local 01/01–07/16; 2025: `q9nv-uegs` ✅ broadway-segment pull; 2024: `ebrw-j62c` ✅ broadway-segment pull (3.29M rows, verified); 2023 `7pnn-mafy` / 2022 `rq86-r8pt` / 2021 `y63v-kht3` available) | **Every scheduled stop of every trip** — route × daytype × hour pattern forensics at full-year resolution | The express/local truth (the GTFS feed only covers ~7 days); the definitive 3-year pattern proof + the re-configuration dating (all 3 files pulled, all 3 analyzed) | ✅ public (per-year datasets; segment pulls for the BMT Broadway window) |
+| **MTA Daily Ridership 2020–2025** (`vxuj-8kew`) | Per-station daily totals | Independent cross-check of the steady-state story (no OD sampling noise) | ✅ public (not yet pulled) |
+| **MTA Subway Hourly Ridership** (2025+ edition `5wq4-mkjj` ✅ **pulled** for the 4 complexes — 522,098 rows, full daily coverage; 2020–2024 edition = `wujg-7c2s`, not needed) | Entries per **station complex** per hour, by fare class **incl. *students*** (OMNY - Students) + payment method (OMNY/MetroCard) | Boarding demand at 8 St–NYU **and a student-specific lens** + semester seasonality (an independent, finer cross-check than the 7-day-chunk OD) | ✅ pulled 2026-10-17 + coverage verified |
 | **MTA weekday GTFS** (stops/routes/shapes/calendar/trips/frequencies) | The real timetable + geometry + which line serves which stop | Routing + the express/local stop pattern | ✅ public |
 | **MTA GTFS-RT / Planned & Actual Trip / ATS archive** | Real vehicle positions + **actual** arrival/departure → **true dwell + running times** | Replace Wolk's *assumed* 50 s with *measured* dwell | ✅ public (historical archive) |
 | **MTA station entrances** (`i9wp-a4ja`) | Exact entrance locations per station | Real walking access (not just a point) | ✅ public |
@@ -163,7 +190,8 @@ Each phase answers part of the question **and** teaches a distinct technique / t
 
 ### Phase 3 — Demand & Counterfactual-Riders Modeling
 - **Goal:** estimate the **latent** boardings/alightings a weekday N stop at 8 St–NYU would create (the thing Wolk left out).
-- **Techniques/tools:** **origin–destination / gravity models**, regression + gradient boosting to predict *stop-level* boardings from land-use/population/student/proximity features; **revealed-preference** inference (use the W/R at the *same* station as a baseline, scale by the N's catchment).
+- **✅ v1 DONE — revealed-preference "Wolk mirror":** the N is *already* local at 8 St at night + weekend, so its per-call ridership there (OD × N+Q call-share ÷ N+Q calls, R/W subtracted) is a measured lower/upper bracket for what a local N would pick up by day. Projected onto 268 weekday N trips: **S1 (night-level) +2.2k · S2 (wknd-level) +5.7k · S3 (station-parity) +6.0k · peak-weighted +6.3k new boardings/weekday day** at 8 St (`latent_demand_report.txt`). Caveats: per-call level assumed flat within a window; R/W share subtracted by call count; OD is AFC-sampled estimate.
+- **Next (v2):** hourly ridership **student fare class** + season (semester vs break); then regression/gradient-boosting from land-use features; then gravity/interaction model; survey as primary-data kicker.
 - **Data:** hourly ridership (esp. the **student** fare class), OD matrix, Census/LEHD blocks, NYU enrollment + housing location.
 - **Learn:** O-D modeling, gravity models, forecasting, handling *censored/latent* demand, seasonal (semester vs break) effects.
 
@@ -212,7 +240,7 @@ Directions to discuss; pick one or a few to shape the project.
 ## 7. Key Risks & Open Questions to Resolve First
 
 - **Subway APC availability** — is per-door boardings/alightings public for the *subway*? (Bus APC is; subway unconfirmed.) *Fallback: OD + hourly ridership is sufficient (Wolk proved it).*
-- **OD estimate resolution/limitations** — monthly averages, hour-of-entry timestamping, station-complex aggregation (can't split a complex by line). Understand exactly how 8 St–NYU's "complex" is reported.
+- **✅ RESOLVED (Session 3): OD estimate resolution/limitations** — the datasets hold **one ~7-day snapshot per month** (12/12/8 chunks in 2024/25/26); MoM snapshot series is the resolution; per-day within-chunk valid; complex = all lines aggregated (Canal complex is 6-dominated). Every OD sum must carry its own day count.
 - **Is the pattern change truly unconstrained?** Confirm no hidden operational lock (track capacity, crossovers, train count, headway floor) makes "N local in Lower Manhattan" infeasible. *Likely fine (precedent exists), but verify against MTA service plans.*
 - **Student vs. global enrollment** — 60,525 is NYU's *global* total (incl. Abu Dhabi + Shanghai). Refine the **Washington Square / downtown** share for the demand model.
 - **Complex vs. single station** — 8 St–NYU (BMT) is near W 4 St (IND) and 14th St; define exactly which station/complex we're evaluating so the "who boards there" numbers are unambiguous.
@@ -220,12 +248,27 @@ Directions to discuss; pick one or a few to shape the project.
 
 ---
 
-## 8. Suggested First Steps (this week)
+## 8. Status & Next Steps (as of 2026-10-18, Session 6)
 
-1. ✅ **Scope + decision — locked** (see §0.5: tight-first on 8 St–NYU; full intervention menu incl. the existing NYU shuttle; the data picks the winner).
-2. **Phase 0:** scaffold the repo, pull GTFS + OD + hourly ridership + OSM + Census; write the data dictionary.
-3. **Phase 1 (first cut):** map 8 St–NYU, W 4 St, 14th St, the campus, and the N's weekday vs weekend path; compute walk-time coverage. *(First "holy crap, look at that map" moment.)*
-4. **Sanity-check against Wolk:** replicate his 3rd-Ave L number with the same public data → validates our pipeline before we invert it.
+**Done:**
+1. ✅ Scope + decision locked (§0.5); Phase 0 data lake (GTFS feeds, 3-yr OD, 2025/2026 schedule files, entrances);
+2. ✅ May 17, 2026 forensics → **null result** (double-null with the OD side);
+3. ✅ 2025 full-year pattern proof (365 days, monthly resolution; N local share 1.5–2.6% wd-day / 74% night / 90% wknd — steady state);
+4. ✅ **2024 twin** — the 3-yr steady state is now pinned **three times over**: no transition existed in 2024 either (N = Astoria↔Coney Island + W = Astoria↔Whitehall all 12 months; 2024 ≈ 2025 on every metric);
+5. ✅ **2026 W forensics** (8.4 GB file, month by month) — the "W monster from 2026-01-01" claim was **wrong**: W was Astoria↔Whitehall with 100% local at 8 St for the entire file (Jan–Jul); the monster is a **mid-2026 re-plan** (Schedule File 1 → 22, July; first visible in the Oct-2026 live GTFS);
+6. ✅ **The "why" is fully measured** — the N's BMT Broadway limited-stop pattern (2024+2025+2026, trip-level): weekday day skips 8 St/Prince/Canal/City Hall (stops Times Sq/34 St/14 St); night + weekends local through 8 St. The Q short-turn mystery solved (daytime Q never goes below 14 St) + MTA entrance labels (8 St–NYU daytime = "R W" only) — independent confirmation;
+7. ✅ **Latent demand v1** (the Wolk mirror; S3 station-parity **+6,014 boardings/weekday ≈ +48%**; range +2.2k floor → +6.3k peak-weighted);
+8. ✅ **Hourly ridership 2025–2026 analysis** (`hourly_ridership_analysis.py`): coverage flags (8 St 2026 = 220/281 days, 61 missing, scattered; W 4 St 2025 missing 24 incl. Nov–Dec), sanity vs refs ~100%, student-fare share, Sept-semester jump, monthly YoY, hourly profiles — and the **OMNY-transition discovery** (finding 10).
+9. ✅ **2026 N-pattern twin scripted + run** (`src/geo/n_trips_2026.py`, full 8.4 GB file): reproduces the known-good table (wd-day 8 St 2.3–2.9% / Canal 0.0–0.2%; night 69.3%; weekend 87.4–87.6%), dates the Canal stop to the mid-2026 re-plan (Socrata file ~0% wd-day Canal through 07/16 + Schedule File 001→022 in July), and finds the **local-through-Prince sliver** (finding 11).
+10. ✅ **Dictionary + docs corrected**: the "2026 file double-lists every stop row" gotcha was a misread (only 0.5–1.4% exact-dup rows) — fixed everywhere it appeared.
+
+**Next (in order):**
+1. **Daily ridership `vxuj-8kew` pull** — independent steady-state cross-check (no OD sampling noise).
+2. **Verify the Canal 2026 anomaly** — the hourly dataset shows Canal collapsing from mid-2026 (mostly the MetroCard rows vanishing) while the independent OD shows it stable; pin down the MTA's MetroCard phase-out timeline to state it precisely, and decide the 2026-baseline rules for the simulation.
+3. **Phase 1 geospatial** — walksheds over the campus: 8 St–NYU vs W 4 St vs 14 St vs the 715 Broadway shuttle hub (OSM + `station_entrances.csv`; osmnx isochrones). The "who's >5 min from an N stop" map = the access-gap half of the Wolk inverse.
+4. **NYU shuttle (Passio Go) time-boxed side quest** — measured headways + seasonality for intervention E.
+5. **Phase 4 simulation** (SimPy/Mesa) — scenarios A–F net-welfare (dwell cost on the N vs access gain = the decision), now with the sharper intervention menu: make-the-N-local-on-lower-Broadway is *the* direct lever; Q re-configuration; shuttle frequency/season.
+6. **Optional:** 2023 sched `7pnn-mafy` (extend to 4 yrs); probe the July-2026 Schedule-File-22 re-plan contents (the file's only 2026 event — likely where the W monster + N's Canal stop were planned).
 
 ---
 
@@ -234,7 +277,7 @@ Directions to discuss; pick one or a few to shape the project.
 - Josh Wolk — "Stop the Stop": **stopthestop.com** · his X post (Oct 1 2026) · Curbed: "Meet the Guy Who Wants to Close the Third Avenue L Station"
 - MTA Open Data: **mta.info/open-data** · NYS Open Data: **data.ny.gov** · Metrics: **metrics.mta.info**
 - MTA Subway OD Estimate: **data.ny.gov/d/28vm-gjqr** (intro: "Introducing the Subway Origin-Destination Ridership dataset")
-- MTA Subway Hourly Ridership: **data.ny.gov/d/wujg-7c2s**
+- MTA Subway Hourly Ridership: **data.ny.gov/d/5wq4-mkjj** (2025+; pulled) · **data.ny.gov/d/wujg-7c2s** (2020–2024)
 - MTA developer GTFS / GTFS-RT reference: **new.mta.info/developers** · GTFS-RT doc
 - Wikipedia: 8 St–NYU (BMT Broadway) · West 4th St–Washington Square (IND) · BMT Broadway Line · N (NYC Subway service)
 - Academic: "Optimization of urban rail transit station spacing for minimizing passenger travel time" (2022) · "Dwell-time station-service analysis using a Rasch technique" (2024) · Human Transit: stop-spacing basics

@@ -1,0 +1,11 @@
+{
+  "dataset": "5wq4-mkjj",
+  "out": "data/raw/hourly_ridership_2025_2026_targets_oadata.csv",
+  "state": "data/raw/hourly_ridership_2025_2026_targets_oadata.state.json",
+  "select": "transit_timestamp,transit_mode,station_complex_id,station_complex,borough,payment_method,fare_class_category,ridership,transfers,latitude,longitude",
+  "where_prefix": "(station_complex_id = '16' or station_complex_id = '167' or station_complex_id = '602' or station_complex_id = '623')",
+  "month_column": "transit_timestamp",
+  "months": ["all"],
+  "page_size": 50000,
+  "pause": 0.3
+}

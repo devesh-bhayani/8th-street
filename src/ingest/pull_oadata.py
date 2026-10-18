@@ -20,6 +20,11 @@ Job file fields:
   page_size      rows per request (default 10000)
   pause          seconds between requests (default 0.3)
 
+CSV header is taken from `select` (or the dataset's API column list when
+select is "*") and EVERY row is projected onto that column list, because
+Socrata JSON omits null-valued keys — writing rows[0].keys() as the header
+corrupts any file where row 0 has a null in a column that later rows fill.
+
 NOTE (data.ny.gov SoQL dialect): use `=` for equality and `contains(col,"x")`;
 `eq` is REJECTED; params must be `$`-prefixed or they are silently ignored.
 """
@@ -67,6 +72,14 @@ def run(job_path: str) -> None:
     where_prefix = job.get("where_prefix", "")
     month_column = job.get("month_column", "month")
 
+    if select == "*":
+        meta = fetch(f"https://data.ny.gov/api/views/{ds}")
+        canonical_cols = [c["fieldName"] for c in meta.get("columns", [])]
+        if not canonical_cols:
+            raise RuntimeError(f"could not resolve dataset columns for {ds}")
+    else:
+        canonical_cols = [c.strip() for c in select.split(",") if c.strip()]
+
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     done: dict = state.get("done", {})
     partial: dict = state.get("partial", {})  # month -> offset next to fetch
@@ -102,9 +115,9 @@ def run(job_path: str) -> None:
                 with open(out, "a", newline="") as f:
                     w = csv.writer(f)
                     if need_header:
-                        w.writerow(rows[0].keys())
+                        w.writerow(canonical_cols)
                     for row in rows:
-                        w.writerow(list(row.values()))
+                        w.writerow([row.get(col, "") for col in canonical_cols])
                 month_rows += len(rows)
             if len(rows) < page_size:
                 break
