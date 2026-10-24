@@ -265,10 +265,44 @@ Directions to discuss; pick one or a few to shape the project.
 **Next (in order):**
 1. **Daily ridership `vxuj-8kew` pull** — independent steady-state cross-check (no OD sampling noise).
 2. **Verify the Canal 2026 anomaly** — the hourly dataset shows Canal collapsing from mid-2026 (mostly the MetroCard rows vanishing) while the independent OD shows it stable; pin down the MTA's MetroCard phase-out timeline to state it precisely, and decide the 2026-baseline rules for the simulation.
-3. **Phase 1 geospatial** — walksheds over the campus: 8 St–NYU vs W 4 St vs 14 St vs the 715 Broadway shuttle hub (OSM + `station_entrances.csv`; osmnx isochrones). The "who's >5 min from an N stop" map = the access-gap half of the Wolk inverse.
+3. **Phase 1 geospatial — ✅ DONE (Session 10, §8.5)** — walksheds over the campus: 8 St–NYU vs W 4 St vs 14 St vs the 715 Broadway shuttle hub (OSM + `station_entrances.csv`; osmnx isochrones). The "who's >5 min from an N stop" map = the access-gap half of the Wolk inverse.
 4. **NYU shuttle (Passio Go) time-boxed side quest** — measured headways + seasonality for intervention E.
 5. **Phase 4 simulation** (SimPy/Mesa) — scenarios A–F net-welfare (dwell cost on the N vs access gain = the decision), now with the sharper intervention menu: make-the-N-local-on-lower-Broadway is *the* direct lever; Q re-configuration; shuttle frequency/season.
 6. **Optional:** 2023 sched `7pnn-mafy` (extend to 4 yrs); probe the July-2026 Schedule-File-22 re-plan contents (the file's only 2026 event — likely where the W monster + N's Canal stop were planned).
+
+---
+
+## 8.5 Status & Next Steps (as of 2026-10-23/24, Sessions 8–10)
+
+**Headline:** Phase 1 is **done** — we now have the measured **access-gap half of the Wolk-inverse**: walk times from every campus spot to each of the four access points (8 St–NYU · W 4 St · 14 St–Union Sq · 715 Broadway shuttle hub). Verdict: **8 St–NYU is the closest station for ~43% of the campus and the *only* ≤5-min stop for 36% of it**; an N rider who alights at 14 St instead of 8 St saves a **median 5.0 min** of walking for most of the campus (15.4% of it — the north half — is closer to 14 St and would lose). Not in these numbers: shuttle wait/ride (intervention E) and service frequency — the next two items.
+
+**Done:**
+1. ✅ **OSM data-source hardening** — every live OSM API was dead on 10-18/19 (Overpass instances 406/502 with *empty* 200 bodies the puller's retry loop read as success; OSM `/map` 0-element responses; NYC Open Data Tyler views empty — the whole saga in `osm/pull_log.txt`). Fallback: **Geofabrik static PBF** (NY-state 498 MB, MD5-verified) + a 21 MB **Bremen** city extract as a standing testbed.
+2. ✅ **Hand-rolled pure-stdlib OSM PBF parser** (`src/ingest/pbfparse.py`, 635 lines) — protobuf wire format, zlib blocks, string tables, dense-node encoding, all from the spec with *no library* (no osmium, no protobuf). The verified format reference lives in the module docstring; two subtle bug classes that passed casual checks (the dense keys/vals stream position persists across nodes; dense groups carry group-kind `"dense"` but yield object-kind `"node"`) are documented in the dictionary. The biggest learning artifact of the project so far.
+3. ✅ **CRS decision: UTM 18N (EPSG:32618)** — plain Web Mercator would bias every distance at 40.73°N by sec(φ) ≈ **1.32×** and corrupt the 5/10/15-min cutoffs; measured UTM-vs-geodesic deviation = **0.03%** (osmnx's own zone picker concurs).
+4. ✅ **Bremen testbed as a standing smoke test** — the build + walkshed scripts had **never run** (their inputs couldn't exist while the APIs were dead). The 21 MB German city runs the *entire* pipeline in ~10 s and flushed **10 latent bugs** (5 per script, all fixed and re-verified: a closure shadowing, an edge-loop off-by-one, an undefined-in-branch variable, `None` in the graphml writer, the osmnx stringify contract; an empty-DataFrame crash, row-level GeoDataFrame ops, a missing scipy dep, a nonexistent method, a U1 string truncation, a `hypot(lat−lon)` sanity check, a 0-d genexpr array). New standing rule: **no long run without the 10-second smoke test.**
+5. ✅ **NY walk network built** (122 s): 56.9M file nodes → 235,243 in the study bbox (4.15×4.37 km) → **31,029 nodes / 72,818 edges** (13,407 walkable ways, 88% footway; median travel_time/length 0.7463 s/m ≡ 1.34 m/s). The graphml round-trips through `ox.load_graphml` after mirroring osmnx 2.x's exact stringify contract.
+6. ✅ **Walkshed + access gap** (`src/geo/walkshed_nyu.py` → `walkshed_report.txt` + 2 maps): 5 Dijkstras over 5,112 grid cells @ 50 m + 7,133 building centroids; 12 isochrones. **Final numbers (share of campus area):**
+
+   | access point | ≤5 min | ≤10 min | ≤15 min | campus mean |
+   |---|---|---|---|---|
+   | **8 St–NYU** | **43.9%** | **97.9%** | 99.5% | **5.2 min** |
+   | W 4 St | 36.5% | 95.2% | 99.5% | 6.0 min |
+   | 14 St–Union Sq | 8.5% | 59.3% | 99.5% | 8.9 min |
+   | 715 Broadway hub | 37.6% | 92.1% | 99.5% | 6.0 min |
+
+   Closest station: **8 St 42.9%** of campus vs W 4 St 43.4% vs 14 St 13.2% (a ~50/50 split — 8 St's edge is small but real). **Gap class A = 36.0%** of campus: 8 St is the *only* ≤5-min stop there. **N-rider walk saved** (14 St alight − 8 St): campus median **5.0 min** (p25 2.1 / p75 5.1); 79.8% saves >1 min; 73.4% saves >3 min; **15.4% is worse off** (the north half sits closer to 14 St — the gap map shows the split). Named landmarks: **Tisch 0.2 min**, Meyer Hall 1.1, Weinstein 1.9, **Silver 2.8** — closest to 8 St for all of them; the park's west-edge **Bobst 5.7 / Kimmel 5.7** tip marginally toward W 4 St (5.3/4.9).
+7. ✅ **Dictionary updated** — OSM raw rows (the PBF is the source of record), processed/viz rows, known-good Phase-1 numbers, and a 13-item OSM/PBF/osmnx gotchas section.
+
+**Caveats carried into Phase 4:** building centroids, not doors (±20–40 s); campus boundary ≈ feature hull; uniform 1.34 m/s (no crossing/park differentiation); the "14 St alight" source set = the whole complex (BMT R20 + adjacent IND 635 entrances) so the savings is, if anything, a slight under-estimate; **shuttle wait/ride NOT modeled** (intervention E = the side quest); geometry is semester-identical — *demand* is the seasonality question; service frequency not in this phase (Phase 4).
+
+**Next (in order):**
+1. **NYU shuttle side-quest (Passio Go)** — measured Route E headways + term-time-only seasonality for intervention E. **Recommended first**: it directly answers the owner's own "is a ~10-min shuttle wait viable?" question and unblocks scoring the existing shuttle; the data is soft (app + Google Sheets, no stable API), so it stays time-boxed.
+2. **Phase 4 simulation** (SimPy/Mesa) — scenarios A–F net welfare. The Phase-1 numbers above feed in as the *access* terms (median 5-min N-rider walk save; the 36% class-A campus; the 15.4% who lose).
+3. **Carried over from §8, still open:** daily ridership `vxuj-8kew` pull (independent steady-state cross-check) + pin down the Canal-2026 MetroCard-phase-out timeline (locks the **2025 baseline-year rule** for the simulation's seasonality).
+4. **Optional:** 2023 sched `7pnn-mafy` (4-yr steady state); the July-2026 Schedule-File-22 re-plan contents.
+
+*Learning thread (Sessions 8–10):* hand-rolled protobuf parsing from the spec; pyproj/GeoPandas/osmnx contract reverse-engineering (the graphml stringify gotcha); GeoPandas row-level + numpy string-dtype traps; matplotlib basemaps; and the **smoke-test-on-a-small-city** practice that flushed 10 never-run-code bugs before a single long run.
 
 ---
 
