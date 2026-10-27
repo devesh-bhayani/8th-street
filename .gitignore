@@ -6,3 +6,4 @@ data/processed/
 !data/DATA_DICTIONARY.md
 .ipynb_checkpoints/
 .DS_Store
+cache/
