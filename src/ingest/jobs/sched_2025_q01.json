@@ -1,0 +1,12 @@
+{
+  "dataset": "q9nv-uegs",
+  "out": "data/raw/sched_2025_q01.csv",
+  "state": "data/raw/sched_2025_q01.state.json",
+  "select": "service_date,train_id,line,trip_line,direction,stop_order,gtfs_stop_id,arrival_time,departure_time,date_difference,revenue_service,path_id,origin_gtfs_stop_id,destination_gtfs_stop_id",
+  "where_prefix": "(gtfs_stop_id in ('Q01','Q01N','Q01S')) and (trip_line in ('N','Q','R','W'))",
+  "months": [
+    "all"
+  ],
+  "page_size": 50000,
+  "pause": 0.3
+}

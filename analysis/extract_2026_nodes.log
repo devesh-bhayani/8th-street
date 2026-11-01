@@ -1,0 +1,10 @@
+  5M rows, kept 417,285, 4s
+  10M rows, kept 831,958, 9s
+  15M rows, kept 1,250,081, 13s
+  20M rows, kept 1,660,253, 18s
+  25M rows, kept 2,080,314, 22s
+  30M rows, kept 2,493,940, 26s
+  35M rows, kept 2,915,744, 31s
+  40M rows, kept 3,336,078, 35s
+  45M rows, kept 3,750,443, 39s
+done: 45,886,047 rows -> 3,824,231 kept (0 skipped) in 40s -> /Users/devesh_bhayani/Desktop/8th Street/data/raw/sched_2026_nodes.csv
