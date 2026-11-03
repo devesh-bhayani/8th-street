@@ -1,0 +1,1012 @@
+#!/usr/bin/env python
+"""
+Phase 4 — run_scenarios: the A-G intervention menu over the measured
+corridor (rep-day 2025 service world) and the 982,968-cell demand surface,
+with the assumption-space sweeps, self-tests, and the report.
+
+Scenario menu (2025 = baseline; the data picks the winner)
+----------------------------------------------------------
+  A   status quo (measured rep-day world)
+  B   N stops at 8 St-NYU (limited pattern gains the 8 St bit)
+  C   N lower-local (8st+prince+hall+whitehall all local)
+  D   R/W headway x0.5 (frequency doubled at every R/W stop)
+  E_as   shuttle as published (session-11: zero winter break, summer hole)
+  E_rs   shuttle massively re-serviced (5-min, all season)
+  F   Wolk-style: R/W no longer stop 8 St
+  G   B+F combined: "the 8 St stop moves to the N"
+
+Pipeline
+--------
+  1  corridor v2 (~100 s) + ScenarioLayer per day type
+  2  demand 982,968 cells -> deduped shapes (cost is shape-level: choice
+     computes day-level means; the hour enters only in the MC pass)
+  3  per (scen, dwell): scenario adjustment tables (memoized)
+  4  ONE option pass per (day type, scen, dwell) -> flat component matrix
+     [w1, s1, w2e, s2, tpen, kind]; the pass is wp/pm-INDEPENDENT (walks
+     and the p_campus mix are applied at sweep time)
+  5  self-tests BEFORE the long passes: base anchors (session-23 known-
+     good) + scenario-vs-hooked-ChoiceModel option equivalence
+  6  vectorized argmin per (scen, dt, wp, p_mult, dwell) + the E shuttle
+     last-mile overlay (target-dest shapes) + the F/G 8st-endpoint
+     service-substitution fallback
+  7  welfare aggregation per (scen, arch, grid): delta minutes/day and $
+     (season factors, student shares, through-scale, VoT), the latent
+     streams (B/C/G, reported at the canonical f_new = center of the
+     sweep - the res rows carry no f_new dimension), the Silver door
+     stream, the 8am lever table
+  8  outputs: data/processed/scenarios_results.csv,
+     data/processed/scenarios_meta.json, reports/scenarios_report.txt
+
+Cost model (Wolk-style, identical world in every scenario -> like-for-like
+deltas): 1 min walk = wp min riding (swept 1-3), wait = E[H]/2, running =
+measured published times. Last mile: a campus rider (p = base[ap]*p_mult,
+base 8st .50/14st .20/w4 .15/canal .10) adds wp*building_walk; origin door
+walks = 0 (scenario-invariant, cancel in deltas); canal has no walkshed
+buildings so its last mile = 0.
+
+Usage: ./.venv/bin/python src/simulation/run_scenarios.py [--quick]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.join(PROJECT, "src"))
+
+from simulation.corridor import Corridor, WALK_APS  # noqa: E402
+from simulation.choice import ChoiceModel, COMPLEX_ID_TO_AP  # noqa: E402
+from simulation import scenarios as S  # noqa: E402
+
+ARCHES = ["sem_wd", "break_wd", "summer_wd", "weekend"]
+WD_ARCHES = [a for a in ARCHES if a != "weekend"]
+P_BASE = {"8st": 0.50, "14st": 0.20, "w4": 0.15, "canal": 0.10, "": 0.0}
+DULL_DEFAULT = 120.0  # s: measured per-line N planned dwell (corridor-v2 level)
+DTYPES = ("weekday", "weekend")
+ALIGHTS = ["8st", "14st", "w4"]
+ALIGHT_LABEL = {  # entrance labels (stops.txt) at the alight stations
+    "8st": ["R", "W"],
+    "14st": ["L", "N", "Q", "R", "W", "4", "5", "6"],
+    "w4": ["B", "D", "F", "M", "W", "4", "5", "6"],
+}
+KNOWN_ANCHORS = {  # session-23 known-good (choice.py __main__), weekday
+    "14st_8st": 10.72,   # 8am direct R (wait 3.90 + ride 0.67 + dwalk 3.08)
+    "silver_8st": 17.88,
+    "silver_14st": 25.49,
+    "hw_N_dir0": 14.17, "hw_R_dir0": 7.90, "hw_R_dir1": 7.80,
+    "hw_W_dir0": 9.90, "hw_W_dir1": 9.83,
+}
+
+
+def log(msg):
+    print(f"[run] {msg}", flush=True)
+
+
+def make_grid(quick: bool = False):
+    return {
+        "dwell": [DULL_DEFAULT] if quick else [20.0, 50.0, 90.0, 120.0],
+        "wp": [2.0] if quick else [1.0, 2.0, 3.0],
+        "pm": [1.0] if quick else [0.5, 1.0, 2.0],
+        "scale": [1.0] if quick else [0.8, 1.0, 1.2],
+        "vot": [10.0] if quick else [5.0, 10.0, 15.0, 20.0],
+        "f_new": [0.5] if quick else [0.25, 0.5, 0.75],
+    }
+
+
+def uses_dwell(scen: str) -> bool:
+    spec = S.SCENARIOS[scen]
+    return bool(spec["new_N_stops"] or spec["kill"])
+
+
+def dw_grid(scen: str, grid: dict) -> list:
+    return grid["dwell"] if uses_dwell(scen) else [None]
+
+
+def annual_weight(arch: str) -> float:
+    """annual avg = (5*mean(wd archetypes) + 2*weekend)/7, per archetype"""
+    return 2.0 / 7.0 if arch == "weekend" else 5.0 / 7.0 / 3.0
+
+
+def center(vals: list, want: float) -> float:
+    """The central assumption where the grid contains it, else the first
+    grid value (quick-mode single-value grids). 2026-11-02: in full mode
+    grid[...][0] is the MINIMUM corner (wp 1, pm 0.5, vot $5, f_new 0.25),
+    so every 'default' consumer silently reported corner values; the
+    canonical point is wp 2, p_campus x1, scale 1.0, VoT $10, f_new 0.5."""
+    return want if any(abs(v - want) < 1e-9 for v in vals) else vals[0]
+
+
+# --------------------------------------------------------------------------- #
+# demand weights                                                               #
+# --------------------------------------------------------------------------- #
+def shape_weights(tab: pd.DataFrame, meta: dict):
+    """Per original shape_id: rides per archetype (targets at their own
+    archetype; through x the 2025 season factor; scale applied later) and
+    student-rides (the fare-class student share of the target complex)."""
+    sids = tab["shape_id"].to_numpy()
+    f_season = meta["through_season_factors"]
+    stu_map = {cid: v["overall"] for cid, v in meta.get("student_share", {}).items()}
+    rides = tab["rides"].to_numpy()
+    kind = tab["kind"].to_numpy()
+    dt = tab["dt"].to_numpy()
+    arch = tab["archetype"].to_numpy()
+    rides_arch = {}
+    for a in ARCHES:
+        dt_want = "weekend" if a == "weekend" else "weekday"
+        w = np.where((kind == "target") & (arch == a), rides,
+                     np.where((kind == "through") & (dt == dt_want),
+                              rides * f_season[a], 0.0))
+        rides_arch[a] = pd.Series(w, index=sids).groupby(level=0).sum()
+    stu_rides = np.zeros(len(tab))
+    for cid, v in stu_map.items():
+        sel = (tab["dest"] == cid) & (tab["kind"] == "target")
+        if sel.any():
+            stu_rides[sel.to_numpy()] = tab.loc[sel, "rides"].to_numpy() * v
+    return rides_arch, pd.Series(stu_rides, index=sids).groupby(level=0).sum()
+
+
+# --------------------------------------------------------------------------- #
+# options pass                                                                 #
+# --------------------------------------------------------------------------- #
+def set_labels(row, aug):
+    o_set = list(row["origin_routes"])
+    d_set = list(row["dest_routes"])
+    if aug:
+        if row["o_key"] in aug:
+            o_set = list(set(o_set) | {"N"})
+        if row["d_key"] in aug:
+            d_set = list(set(d_set) | {"N"})
+    return o_set, d_set
+
+
+def options_pass(layer, sview, scen, tab):
+    """One pass over a day-type's shapes: per-option cost COMPONENTS
+    [w1, s1, w2e, s2, tpen, kind] (w2e = w2 if r1!=r2 else 0 — the choice.py
+    transfer rule) + the option identity arrays. Pure dict-lookup hot loop;
+    wp/pm/walks are applied later, so the pass is (scen, dwell)-level."""
+    aug = layer.augment.get(scen)
+    n = len(sview)
+    nopts = np.zeros(n, dtype=np.int32)
+    blocks, r1a, r2a, nodea, dira = [], [], [], [], []
+    for i in range(n):
+        row = sview.iloc[i]
+        o_set, d_set = set_labels(row, aug)
+        opts = layer.options(row["o_key"], row["d_key"], scen, o_set, d_set,
+                             0.0, 0.0, 1.0, tab)
+        m = len(opts)
+        nopts[i] = m
+        if m:
+            c = np.empty((m, 6))
+            for j, o in enumerate(opts):
+                c[j] = (o["w1"], o["s1"], o["w2"] if o["r1"] != o["r2"]
+                        else 0.0, o["s2"], o["tpen"], o["kind"])
+            blocks.append(c)
+            r1a.extend(o["r1"] for o in opts)
+            r2a.extend(o["r2"] for o in opts)
+            nodea.extend(o["node"] for o in opts)
+            dira.extend(o["dir"] for o in opts)
+    comp = (np.vstack(blocks).astype(np.float32) if blocks
+            else np.zeros((0, 6), dtype=np.float32))
+    return dict(nopts=nopts, off=np.r_[0, np.cumsum(nopts)].astype(np.int64),
+                comp=comp,
+                r1=np.array(r1a, dtype=object),
+                r2=np.array(r2a, dtype=object),
+                node=np.array(nodea, dtype=object),
+                dir=np.array(dira, dtype=np.int8))
+
+
+def best_costs(pass_res, sview, wp: float, pm: float,
+               dw_mean: np.ndarray, p_base: np.ndarray):
+    """Vectorized argmin at sweep point (wp, pm):
+    cost = wp*tpen + wp*dw_mean*p_base*pm + w1 + s1 + w2e + s2."""
+    dw_eff = wp * dw_mean * p_base * pm
+    n = len(sview)
+    off, comp = pass_res["off"], pass_res["comp"]
+    cost = np.full(n, np.inf)
+    wait = np.zeros(n)
+    ride = np.zeros(n)
+    kind = np.zeros(n, dtype=np.int8)
+    for i in range(n):
+        a, b = off[i], off[i + 1]
+        if b == a:
+            continue
+        c = comp[a:b]
+        v = wp * c[:, 4] + dw_eff[i] + c[:, 0] + c[:, 1] + c[:, 2] + c[:, 3]
+        j = int(np.argmin(v))
+        cost[i] = v[j]
+        wait[i] = c[j, 0] + c[j, 2]
+        ride[i] = c[j, 1] + c[j, 3]
+        kind[i] = c[j, 5]
+    return dict(cost=cost, wait=wait, ride=ride, kind=kind,
+                nopts=pass_res["nopts"])
+
+
+# --------------------------------------------------------------------------- #
+# last-mile overlays                                                            #
+# --------------------------------------------------------------------------- #
+def alight_best(layer, sview, scen, tab, wp, aps, which="dest"):
+    """Best TRANSIT cost to each alight station C for every row of sview,
+    cached per unique (other-endpoint key, label-set, wp) on the layer —
+    NOT recomputed per shape. which='dest': o -> C; which='origin': C -> d.
+    Returns {ap: array(n)} of min cost (inf where infeasible)."""
+    cache = getattr(layer, "_alc", None)
+    if cache is None:
+        cache = layer._alc = {}
+    aug = layer.augment.get(scen)
+    n = len(sview)
+    out = {ap: np.full(n, np.inf) for ap in aps}
+    for i in range(n):
+        row = sview.iloc[i]
+        if which == "dest":
+            o_set, _ = set_labels(row, aug)
+            ck, cl = row["o_key"], tuple(o_set)
+        else:
+            _, d_set = set_labels(row, aug)
+            ck, cl = row["d_key"], tuple(d_set)
+        key = (which, ck, cl, wp, scen)
+        ent = cache.get(key)
+        if ent is None:
+            ent = {}
+            for ap in aps:
+                nkey = layer.base._E(("N", ap))
+                lab = list(ALIGHT_LABEL[ap])
+                if (scen in ("B", "C", "G")) and ap == "8st" \
+                        and "N" not in lab:
+                    lab.append("N")
+                if which == "dest":
+                    opts = layer.options(ck, nkey, scen, list(cl), list(lab),
+                                         0.0, 0.0, wp, tab)
+                else:
+                    opts = layer.options(nkey, ck, scen, list(lab), list(cl),
+                                         0.0, 0.0, wp, tab)
+                ent[ap] = min((o["cost"] for o in opts), default=np.inf)
+            cache[key] = ent
+        for ap in aps:
+            out[ap][i] = ent[ap]
+    return out
+
+
+def e_lastmile_delta(layer, sview, scen, arch, variant, wp, pm, dw_mean,
+                     p_base, tab):
+    """Per shape: p * min(0, min_C[shuttle_C] - wp*dw_mean) — the E last-
+    mile swap for the campus-rider fraction. 0 where the shuttle does not
+    run (as-is winter break), the day types differ, or the shape has no
+    campus mix. shuttle_C = best transit o->C + wp*walk(C->hub) + wait(arch)
+    + ride(arch) + wp*u14 building walk (14th&Irving sits 2-4 blocks from
+    the 14 St entrances — session-11)."""
+    n = len(sview)
+    sh = S.load_shuttle(variant)
+    ent = sh.get(arch)
+    if ent is None or layer.dt != ent[0]:
+        return np.zeros(n)
+    _, gaps, ride_min = ent
+    wait = float(np.mean(gaps)) / 2.0
+    u14 = layer.base.bldg_mean_walk.get("14st", 0.0)
+    walk = layer.base.c.walk_matrix
+    hub_i = WALK_APS.index("hub")
+    p = p_base * pm
+    eligible = (p > 0) & np.isfinite(p)
+    if not eligible.any():
+        return np.zeros(n)
+    sub = alight_best(layer, sview, scen, tab, wp, ALIGHTS, "dest")
+    cand = None
+    for ap in ALIGHTS:
+        term = (sub[ap] + wp * walk[WALK_APS.index(ap), hub_i] + wait
+                + ride_min + wp * u14)
+        cand = term if cand is None else np.minimum(cand, term)
+    out = np.zeros(n)
+    out[eligible] = p[eligible] * np.minimum(0.0, cand[eligible]
+                                             - wp * dw_mean[eligible])
+    return out
+
+
+def eightst_fallback(layer, sview, scen, wp, pm, dw_mean, p_base, tab,
+                     cur_cost):
+    """F/G service-substitution for 8st-endpoint shapes: a rider who cannot
+    get subway to/from 8 St alights (dest-side) or first boards (origin-side)
+    at 14st/w4 and walks the last stretch (14st->8st 6.06 min per the walk
+    matrix). cost = min(existing best, min_C[sub_C + wp*walk + 8st-side last
+    mile]). Weekend 8st keeps fully-local N -> untouched."""
+    n = len(sview)
+    if layer.dt == "weekend":
+        return cur_cost
+    out = cur_cost.copy()
+    walk = layer.base.c.walk_matrix
+    e8 = layer.base._E(("N", "8st"))
+    i8 = WALK_APS.index("8st")
+    o8 = (sview["o_key"].to_numpy() == e8) | (sview["o_st"].to_numpy() == "8st")
+    d8 = (sview["d_key"].to_numpy() == e8) | (sview["d_st"].to_numpy() == "8st")
+    if d8.any():
+        sub = alight_best(layer, sview[d8].reset_index(drop=True), scen, tab,
+                          wp, ["14st", "w4"], "dest")
+        last = wp * (dw_mean * p_base * pm)[d8]
+        cand = None
+        for ap in ("14st", "w4"):
+            t = sub[ap] + wp * walk[WALK_APS.index(ap), i8] + last
+            cand = t if cand is None else np.minimum(cand, t)
+        out[np.where(d8)[0]] = np.minimum(out[np.where(d8)[0]], cand)
+    if o8.any():
+        sub = alight_best(layer, sview[o8].reset_index(drop=True), scen, tab,
+                          wp, ["14st", "w4"], "origin")
+        cand = None
+        for ap in ("14st", "w4"):
+            t = wp * walk[i8, WALK_APS.index(ap)] + sub[ap]
+            cand = t if cand is None else np.minimum(cand, t)
+        out[np.where(o8)[0]] = np.minimum(out[np.where(o8)[0]], cand)
+    return np.where(np.isfinite(out), out, np.inf)
+
+
+# --------------------------------------------------------------------------- #
+# self-tests                                                                    #
+# --------------------------------------------------------------------------- #
+def run_selftests(corridor, layers, shapes_all):
+    res = {}
+    lw = layers["weekday"]
+    m = lw.base
+    # (a) base anchors (session-23 known-good)
+    a = {}
+    dw16 = m.dest_walk("16")
+    ch = m.choose(("N", "14st"), ("N", "8st"),
+                  ["L", "N", "Q", "R", "W", "4", "5", "6"], ["R", "W"],
+                  8, 0.0, dw16)
+    a["14st_8st"] = (ch[1], f"{ch[0][0]} {ch[0][1]}") if ch else (None, None)
+    ck = m.resolve("10", "49 St (N,R,W)")
+    for name, ap in (("silver_8st", "8st"), ("silver_14st", "14st"),
+                     ("silver_w4", "w4")):
+        ch = m.choose(ck, ("N", ap), ["N", "R", "W"], ["N", "R", "W"],
+                      8, 0.0, m.alight_walk(ap))
+        a[name] = (ch[1], f"{ch[0][0]} {ch[0][1]}") if ch else (None, None)
+    for rt, d in (("N", 0), ("R", 0), ("R", 1), ("W", 0), ("W", 1)):
+        h = m._head.get((rt, d), {}).get(m._E(("N", "8st")))
+        a[f"hw_{rt}_dir{d}"] = (float(np.mean(h)), None) \
+            if h is not None and len(h) else (None, None)
+    res["anchors"] = {k: (round(v[0], 2) if v[0] is not None else None)
+                      for k, v in a.items()}
+    ok = True
+    for k, v in a.items():
+        if k in KNOWN_ANCHORS:
+            ok &= v[0] is not None and abs(v[0] - KNOWN_ANCHORS[k]) < 0.05
+    ok &= a["silver_w4"][0] is None  # w4 must be unserved
+    res["anchors_ok"] = bool(ok)
+    # (b) scenario vs real hooked model. Every REAL option must be present in
+    # the scenario layer with matching cost/wait/ride; scenario extras must
+    # be the N-new-stop family (the measured-world-absent segments the
+    # proxy creates, e.g. dir-1 8st endpoints under B/C/G — the real hooked
+    # model literally cannot express those: Hooks adjust/kill existing
+    # segments only).
+    showcase = [(("N", "14st"), ("N", "8st")), (("C", "10"), ("N", "8st"))]
+    through = shapes_all[(shapes_all["dt"] == "weekday")
+                         & (shapes_all["d_st"] == "")
+                         & (shapes_all["o_st"] == "")].head(1)
+    if len(through):
+        tr = through.iloc[0]
+        showcase.append((tr["o_key"], tr["d_key"]))
+    bad_total, detail = 0, {}
+    for scen in ("B", "C", "F", "G"):
+        for dt in DTYPES:
+            layer = layers[dt]
+            tab120 = layer.tables(scen, 120.0)
+            mref = ChoiceModel(corridor, layer.hooks(scen, 120.0),
+                               day_type=dt, verbose=False)
+            aug = layer.augment.get(scen)
+            E = layer.base._E
+            bad = 0
+            for okey, dkey in showcase:
+                o_set = ["L", "N", "Q", "R", "W", "4", "5", "6"]
+                d_set = ["R", "W"]
+                if aug:
+                    # aug holds ENCODED keys; the showcase endpoints are
+                    # logical tuples, so compare encoded forms (idempotent)
+                    if E(okey) in aug:
+                        o_set = list(set(o_set) | {"N"})
+                    if E(dkey) in aug:
+                        d_set = list(set(d_set) | {"N"})
+                mine = layer.options(okey, dkey, scen, o_set, d_set,
+                                     0.0, 0.0, 2.0, tab120)
+                ref = mref.options_for(okey, dkey, o_set, d_set, None,
+                                       0.0, 0.0)
+                # choice.py's same-route-transfer skip is dead code (its
+                # `op[0][1]` indexes a CHARACTER of the "direct"/"transfer"
+                # string), so ref carries redundant same-route transfers
+                # that the layer (whose working rule drops them) does not.
+                # They are strictly dominated (direct + wp*tpen, identical
+                # running) and can never be argmin-chosen; normalize ref to
+                # the same canonical set before comparing.
+                directs = {(op[1], op[4]) for op, *_ in ref
+                           if op[0] == "direct"}
+                ref = [t for t in ref if not (
+                    t[0][0] == "transfer" and t[0][1] == t[0][2]
+                    and (t[0][1], t[0][4]) in directs)]
+                refk = {(1 if op[0] == "transfer" else 0, op[1], op[2],
+                         op[3], op[4]) for op, *_ in ref}
+                mby = {(o["kind"], o["r1"], o["r2"], o["node"], o["dir"]): o
+                       for o in mine}
+                for op, c, w, r, tp in ref:
+                    o2 = mby.get((1 if op[0] == "transfer" else 0, op[1],
+                                  op[2], op[3], op[4]))
+                    if o2 is None:
+                        bad += 1
+                        continue
+                    # choice.py reports w1 as the transfer "wait" component
+                    # (w2 lives in the cost, compared above); the layer's
+                    # w1 is the same quantity for both option kinds
+                    if not (np.isclose(o2["cost"], c, rtol=1e-6, atol=1e-9)
+                            and np.isclose(o2["w1"], w, rtol=1e-6, atol=1e-9)
+                            and np.isclose(o2["s1"] + o2["s2"], r,
+                                           rtol=1e-6, atol=1e-9)):
+                        bad += 1
+                for key, o2 in mby.items():
+                    if key not in refk and "N" not in (o2["r1"], o2["r2"]):
+                        bad += 1  # extra that is not an N-new-stop option
+            bad_total += bad
+            detail[f"{scen}/{dt}"] = bad
+    res["equivalence_mismatches"] = bad_total
+    res["equivalence_detail"] = detail
+    res["ok"] = bool(res["anchors_ok"] and bad_total == 0)
+    return res
+
+
+# --------------------------------------------------------------------------- #
+# report                                                                       #
+# --------------------------------------------------------------------------- #
+def write_report(path, meta_out, res, lever, showcase_cells, silver_rows,
+                 latent_summary, runtime_s, grid, quick):
+    L = []
+    w = L.append
+    w("8TH STREET STOP - PHASE 4 SCENARIO RUN")
+    w("measured corridor (rep-day 2025 world) + 982,968-cell demand surface")
+    w(f"built {meta_out['built']}   runtime {runtime_s/60:.1f} min"
+      f"   git {meta_out.get('git_tip', '?')}"
+      f"{'   [QUICK MODE]' if quick else ''}")
+    w("")
+    w("SCENARIO MENU (2025 = baseline; the data picks the winner)")
+    for s in S.SCENARIO_ORDER:
+        w(f"  {s:6s} {S.SCENARIOS[s]['name']}")
+    w("")
+    # headline grid point: the central assumptions (wp 2, p_campus x1,
+    # scale 1.0, VoT $10/h) where the grid contains them, else the grid's
+    # first values (quick-mode single-value grids). 2026-11-02: the header
+    # previously hardcoded the quick-mode values while the row selection
+    # used grid[...][0] (the minimum corner) in full mode.
+    wp_h, pm_h = center(grid["wp"], 2.0), center(grid["pm"], 1.0)
+    sc_h, vo_h = center(grid["scale"], 1.0), center(grid["vot"], 10.0)
+    w(f"HEADLINE WELFARE (grid point: dwell 120 s, wp {wp_h:g}, "
+      f"p_campus x{pm_h:g}, through-scale {sc_h:g}, VoT ${vo_h:g}/h; "
+      f"annualized (5*mean(wd)+2*we)/7)")
+    hdr = (f"  {'scen':6s}{'arch':10s}{'dmin/day':>12s}{'$/day':>9s}"
+           f"{'student $/day':>15s}{'latent $/day':>14s}{'annual $':>12s}")
+    w(hdr)
+    w("  " + "-" * (len(hdr) - 2))
+    def fmt_row(r):
+        dw_def = 120.0 if uses_dwell(r.scenario) else "na"
+        if (abs(r.wp - wp_h) < 1e-9
+                and abs(r.p_mult - pm_h) < 1e-9
+                and abs(r.through_scale - sc_h) < 1e-9
+                and abs(r.vot - vo_h) < 1e-9
+                and str(r.dwell_s) == str(dw_def)):
+            annual = (r.dusd_per_day * annual_weight(r.archetype)
+                      + r.latent_usd_per_day
+                      * (5.0 / 7.0 if r.archetype != "weekend" else 0.0))
+            w(f"  {r.scenario:6s}{r.archetype:10s}{r.dmin_per_day:12.0f}"
+              f"{r.dusd_per_day:9.0f}{r.dstu_usd_per_day:15.0f}"
+              f"{r.latent_usd_per_day:14.0f}{annual:12.0f}")
+    for r in res.itertuples():
+        fmt_row(r)
+    w("")
+    w("8AM LEVER COMPARISON (expected wait at 8 St per lever, min; shuttle =")
+    w("session-11 715B-hub median; the 8am MC showcase is in scenarios_meta)")
+    w("  " + f"{'lever':26s}" + "".join(f"{s:>8s}" for s in S.SCENARIO_ORDER))
+    for line, row in lever.items():
+        w("  " + f"{line:26s}" + "".join(
+            f"{v:8.2f}" if v is not None else f"{'--':>8s}" for v in row))
+    w("")
+    w("SHOWCASE CELLS (cost min, o/d walks excluded)")
+    for name, rows in showcase_cells.items():
+        w(f"  {name}:")
+        for s, v in rows.items():
+            w(f"    {s:6s} {v}")
+    w("")
+    w("SILVER DOOR STREAM (owner commute, 1 rider/day, weekday, wp 2; best alight)")
+    for r in silver_rows:
+        w("  " + "   ".join(str(x) for x in r))
+    w("")
+    w("LATENT STREAMS (B/C/G: the N gains 8st on weekday day)")
+    for r in latent_summary:
+        w("  " + "   ".join(str(x) for x in r))
+    w("")
+    w("CAVEATS (read before quoting any number)")
+    for c in meta_out["caveats"]:
+        w("  - " + c)
+    w("")
+    w(f"SELF-TESTS: ok={meta_out['selftest'].get('ok')} "
+      f"anchors_ok={meta_out['selftest'].get('anchors_ok')} "
+      f"mismatches={meta_out['selftest'].get('equivalence_mismatches')}")
+    with open(path, "w") as f:
+        f.write("\n".join(L) + "\n")
+
+
+# --------------------------------------------------------------------------- #
+# main                                                                         #
+# --------------------------------------------------------------------------- #
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--quick", action="store_true",
+                    help="reduced grid + top shapes only (dev loop)")
+    args = ap.parse_args()
+    t0 = time.time()
+    grid = make_grid(args.quick)
+    log(f"grid: {grid}")
+    wp_c, pm_c = center(grid["wp"], 2.0), center(grid["pm"], 1.0)
+    sc_c, vo_c = center(grid["scale"], 1.0), center(grid["vot"], 10.0)
+    fn_c = center(grid["f_new"], 0.5)
+
+    # ------------------------------------------------------------- corridor
+    log("building corridor v2 (measured rep-day world) ...")
+    t1 = time.time()
+    corridor = Corridor(verbose=True)
+    log(f"corridor built in {time.time() - t1:.0f}s")
+
+    meta = S.load_meta()
+    tab, m0 = S.load_demand(corridor)
+    tab, shapes_all = S.load_shapes(tab)
+    shapes_all = shapes_all.reset_index(drop=True)
+    if args.quick:
+        keep = []
+        for dt in DTYPES:
+            idx = shapes_all.index[shapes_all["dt"] == dt]
+            keep.extend(int(i) for i in
+                        shapes_all.loc[idx].sort_values("rides",
+                                                        ascending=False).index[:3000])
+        shapes_all = shapes_all.loc[sorted(set(keep))].reset_index(drop=True)
+        log(f"quick mode: {len(shapes_all):,} shapes")
+
+    shapes = {}
+    for dt in DTYPES:
+        sv = shapes_all[shapes_all["dt"] == dt].reset_index(drop=True).copy()
+        sv["sid"] = sv["shape_id"]
+        shapes[dt] = sv
+        log(f"  {dt}: {len(sv):,} shapes, {sv['rides'].sum():,.0f} riders/day")
+
+    rides_arch, stu_by_sid = shape_weights(tab, meta)
+    log(f"weights ready: {len(shapes_all):,} shapes, "
+        f"{tab['rides'].sum():,.0f} rides/day total")
+
+    # ---------------------------------------------------------- layers
+    t1 = time.time()
+    layers = {dt: S.ScenarioLayer(corridor, dt, verbose=True) for dt in DTYPES}
+    log(f"layers in {time.time() - t1:.1f}s")
+
+    # ------------------------------------------------------ self-tests
+    # (run BEFORE the long passes: the fidelity gate must fail fast)
+    t1 = time.time()
+    selftest = run_selftests(corridor, layers, shapes_all)
+    log(f"self-tests in {time.time() - t1:.1f}s: ok={selftest['ok']} "
+        f"anchors_ok={selftest['anchors_ok']} "
+        f"mismatches={selftest['equivalence_mismatches']} "
+        f"{selftest['equivalence_detail']}")
+    if not selftest["ok"]:
+        log("WARNING: self-test gate FAILED - the scenario primitives are not")
+        log("like-for-like with the real hooked model; do not quote results.")
+
+    # ------------------------------------------------- adjustment tables
+    t1 = time.time()
+    tables = {}
+    for dt, layer in layers.items():
+        for scen in S.SCENARIO_ORDER:
+            for dw in dw_grid(scen, grid):
+                tables[(dt, scen, dw)] = layer.tables(scen, dw)
+    log(f"tables in {time.time() - t1:.1f}s ({len(tables)} built)")
+
+    # ------------------------------------------------------ options passes
+    t1 = time.time()
+    pass_cache, n_pass = {}, 0
+    for dt, layer in layers.items():
+        for scen in S.SCENARIO_ORDER:
+            for dw in dw_grid(scen, grid):
+                t1p = time.time()
+                pass_cache[(dt, scen, dw)] = options_pass(
+                    layer, shapes[dt], scen, tables[(dt, scen, dw)])
+                pr = pass_cache[(dt, scen, dw)]
+                n_pass += 1
+                log(f"  pass {dt:8s} {scen:5s} dw={str(dw):>5s}: "
+                    f"{time.time() - t1p:.1f}s  {int(pr['nopts'].sum()):,} options"
+                    f"  unserved={int((pr['nopts'] == 0).sum()):,}")
+    log(f"option passes done in {time.time() - t1:.0f}s ({n_pass} passes)")
+
+    # -------------------------------------------------------- best costs
+    t1 = time.time()
+    best = {}
+    for dt, layer in layers.items():
+        sview = shapes[dt]
+        dw_mean = sview["dw_mean"].to_numpy(float)
+        p_base = sview["ap"].map(P_BASE).to_numpy(float)
+        for scen in S.SCENARIO_ORDER:
+            for dw in dw_grid(scen, grid):
+                for wp in grid["wp"]:
+                    for pm in grid["pm"]:
+                        bc = best_costs(pass_cache[(dt, scen, dw)], sview,
+                                        wp, pm, dw_mean, p_base)
+                        cost = bc["cost"]
+                        if S.SCENARIOS[scen]["kill"]:
+                            cost = eightst_fallback(layer, sview, scen, wp, pm,
+                                                    dw_mean, p_base,
+                                                    tables[(dt, scen, dw)],
+                                                    bc["cost"])
+                        best[(scen, dt, wp, pm, dw)] = dict(
+                            bc, cost=cost)
+    log(f"best-cost assembly in {time.time() - t1:.0f}s")
+
+    # ------------------------------------------------------------- welfare
+    t1 = time.time()
+    res_rows = []
+    e_delta_cache = {}
+    for scen in S.SCENARIO_ORDER:
+        spec = S.SCENARIOS[scen]
+        for arch in ARCHES:
+            for dw in dw_grid(scen, grid):
+                for wp in grid["wp"]:
+                    for pm in grid["pm"]:
+                        for scale in grid["scale"]:
+                            for vot in grid["vot"]:
+                                dmin = dstu = 0.0
+                                for dt in DTYPES:
+                                    sview = shapes[dt]
+                                    sid = sview["sid"].to_numpy()
+                                    ra = rides_arch[arch].reindex(sid).fillna(
+                                        0.0).to_numpy() * scale
+                                    sa = stu_by_sid.reindex(sid).fillna(
+                                        0.0).to_numpy() * scale
+                                    b = best[(scen, dt, wp, pm, dw)]
+                                    # A never depends on dwell -> dw key None
+                                    ba = best[("A", dt, wp, pm, None)]
+                                    cs, ca = b["cost"].copy(), ba["cost"]
+                                    if spec["shuttle"]:
+                                        ck = (scen, dt, arch, wp, pm)
+                                        if ck not in e_delta_cache:
+                                            e_delta_cache[ck] = e_lastmile_delta(
+                                                layers[dt], sview, scen, arch,
+                                                spec["shuttle"], wp, pm,
+                                                sview["dw_mean"].to_numpy(float),
+                                                sview["ap"].map(P_BASE).to_numpy(
+                                                    float),
+                                                tables[(dt, scen, dw)])
+                                        cs = cs + e_delta_cache[ck]
+                                    # infeasibility rules: A infeasible -> 0
+                                    # benefit (no WTP evidence for captured
+                                    # demand); S infeasible -> lose the full
+                                    # current cost (documented lower bound)
+                                    with np.errstate(invalid="ignore"):
+                                        delta = np.where(
+                                            np.isfinite(ca) & np.isfinite(
+                                                cs),
+                                            ca - cs,
+                                            np.where(np.isfinite(ca),
+                                                     -ca, 0.0))
+                                    dmin += float((ra * delta).sum())
+                                    dstu += float((sa * delta).sum())
+                                res_rows.append(dict(
+                                    scenario=scen, archetype=arch,
+                                    dwell_s=("na" if dw is None else dw),
+                                    wp=wp, p_mult=pm, through_scale=scale,
+                                    vot=vot,
+                                    dmin_per_day=dmin,
+                                    dstu_min_per_day=dstu,
+                                    dusd_per_day=dmin * vot / 60.0,
+                                    dstu_usd_per_day=dstu * vot / 60.0))
+    res = pd.DataFrame(res_rows)
+    log(f"welfare aggregation in {time.time() - t1:.0f}s "
+        f"({len(res):,} result rows)")
+
+    # ---------------------------------------------------------- latent
+    # B/C/G weekday-day latent: session-11 S-stream hourly counts x the 8st
+    # OD partner mix (shares from the demand table); per partner benefit =
+    # (1-f_new)*max(0, alt_A - new_S) + f_new*max(0, WTP90 - new_S) with
+    # WTP90 = the p90 of served partners' current cost (unserved partners:
+    # the shifted part is 0 - documented proxy).
+    t1 = time.time()
+    sstream = meta["latent_hourly"]
+    sview = shapes["weekday"]
+    o8 = (sview["o_st"].to_numpy() == "8st")
+    d8 = (sview["d_st"].to_numpy() == "8st")
+    rides_wd = sview["rides"].to_numpy()
+    sstream_daily = {s: (float(np.sum([sstream[s][str(h)][0] for h in range(6, 22)])),
+                         float(np.sum([sstream[s][str(h)][1] for h in range(6, 22)])))
+                     for s in sstream}
+    lat_rows = []
+    for scen in ("B", "C", "G"):
+        for sname, (tot_board, tot_alight) in sstream_daily.items():
+            hourly_b = np.array([sstream[sname][str(h)][0] for h in range(6, 22)])
+            hourly_a = np.array([sstream[sname][str(h)][1] for h in range(6, 22)])
+            for arch in WD_ARCHES:
+                for dw in grid["dwell"]:
+                    for wp in grid["wp"]:
+                        for pm in grid["pm"]:
+                            for vot in grid["vot"]:
+                                for fn in grid["f_new"]:
+                                    b = best[(scen, "weekday", wp, pm, dw)]
+                                    ba = best[("A", "weekday", wp, pm, None)]
+                                    cs, ca = b["cost"], ba["cost"]
+                                    dmin_lat = 0.0
+                                    for mm, nside in ((o8, hourly_b),
+                                                      (d8, hourly_a)):
+                                        cm, nm, rm = ca[mm], cs[mm], rides_wd[mm]
+                                        if not np.isfinite(cm).any() \
+                                                and not np.isfinite(nm).any():
+                                            continue
+                                        wtp90 = float(np.percentile(
+                                            cm[np.isfinite(cm)], 90)) \
+                                            if np.isfinite(cm).any() else 0.0
+                                        with np.errstate(invalid="ignore"):
+                                            ben = np.where(
+                                                np.isfinite(cm)
+                                                & np.isfinite(nm),
+                                                (1 - fn) * np.maximum(
+                                                    0.0, cm - nm)
+                                                + fn * np.maximum(
+                                                    0.0, wtp90 - nm),
+                                                np.where(np.isfinite(nm),
+                                                         fn * np.maximum(
+                                                             0.0, wtp90 - nm),
+                                                         0.0))
+                                        wr = rm / max(float(rm.sum()), 1e-9)
+                                        dmin_lat += float(np.sum(wr * ben)) \
+                                            * float(nside.sum())
+                                    lat_rows.append(dict(
+                                        scenario=scen, s_stream=sname,
+                                        archetype=arch, dwell_s=dw, wp=wp,
+                                        p_mult=pm, vot=vot, f_new=fn,
+                                        latent_min_per_day=dmin_lat,
+                                        latent_usd_per_day=dmin_lat * vot / 60.0))
+    latent = pd.DataFrame(lat_rows)
+    res["latent_min_per_day"] = 0.0
+    res["latent_usd_per_day"] = 0.0
+    if len(latent):
+        # f_new is a share, not a partition: the res rows carry NO f_new
+        # dimension, so each row's latent is the canonical (center) value,
+        # NOT a sum over the sweep (the benefit is linear in f_new, so a
+        # sum over {0.25, 0.5, 0.75} would triple-count it: 3x the center).
+        piv = (latent[latent["f_new"] == fn_c]
+               .groupby(["scenario", "archetype", "dwell_s", "wp",
+                         "p_mult", "vot"], as_index=False)[
+                   ["latent_min_per_day", "latent_usd_per_day"]].sum())
+        lat_map = {}
+        for r in piv.itertuples():
+            lat_map[(r.scenario, r.archetype, r.dwell_s, r.wp, r.p_mult,
+                      r.vot)] = (r.latent_min_per_day, r.latent_usd_per_day)
+        res["latent_min_per_day"] = [
+            lat_map.get((r.scenario, r.archetype, r.dwell_s, r.wp, r.p_mult,
+                          r.vot), (0.0, 0.0))[0]
+            for r in res.itertuples()]
+        res["latent_usd_per_day"] = [
+            lat_map.get((r.scenario, r.archetype, r.dwell_s, r.wp, r.p_mult,
+                          r.vot), (0.0, 0.0))[1]
+            for r in res.itertuples()]
+    log(f"latent streams done in {time.time() - t1:.1f}s ({len(latent):,} rows)")
+
+    # ------------------------------------------------------ 8am lever
+    lever = {}
+    for line in ("N", "R", "W", "Q"):
+        row = []
+        for scen in S.SCENARIO_ORDER:
+            stab = tables[("weekday", scen,
+                           DULL_DEFAULT if uses_dwell(scen) else None)]
+            hs = [layers["weekday"].headway(line, d,
+                                            layers["weekday"].base._E(("N", "8st")),
+                                            scen, stab) for d in (0, 1)]
+            hs = [h for h in hs if h is not None]
+            row.append(float(np.mean(hs)) if hs else None)
+        lever[line] = row
+    lever["shuttle (as-is)"] = [10.0 if s != "E_rs" else None
+                                for s in S.SCENARIO_ORDER]
+    lever["shuttle (re-serviced)"] = [2.5 if s != "E_as" else None
+                                      for s in S.SCENARIO_ORDER]
+    log("8am lever table done")
+
+    # -------------------------------------------------------- showcase
+    showcase_cells = {}
+    for name, okey, dkey in (("14st->8st (8am cell)", ("N", "14st"),
+                             ("N", "8st")),
+                            ("8st->14st", ("N", "8st"), ("N", "14st")),
+                            ("silver 49st->8st (8am cell)", ("C", "10"),
+                             ("N", "8st"))):
+        rows = {}
+        for scen in S.SCENARIO_ORDER:
+            stab = tables[("weekday", scen,
+                           DULL_DEFAULT if uses_dwell(scen) else None)]
+            # 14st->8st uses the stops.txt labels (the real 602->16 cell);
+            # the silver cell uses the choice-__main__ anchor call;
+            # 8st->14st is the same pair with the ORIENTATION flipped
+            # (o = 8st label, d = 14st label). 2026-11-02: the flipped cell
+            # previously reused the 14st->8st pair, which kept N out of the
+            # 14st DEST label under G and mis-reported the cell UNSERVED
+            # (the engine itself was unaffected - the welfare grid uses the
+            # per-row demand labels, not these hardcoded showcase labels).
+            if okey == ("C", "10"):
+                o_set, d_set = ["N", "R", "W"], ["N", "R", "W"]
+            elif dkey == ("N", "8st"):
+                o_set, d_set = ["L", "N", "Q", "R", "W", "4", "5", "6"], ["R", "W"]
+            else:
+                o_set, d_set = ["R", "W"], ["L", "N", "Q", "R", "W", "4", "5", "6"]
+            aug = layers["weekday"].augment.get(scen)
+            if aug:
+                # aug holds ENCODED keys; the showcase endpoints are logical
+                # tuples, so compare encoded forms (_E is idempotent)
+                E = layers["weekday"].base._E
+                if E(okey) in aug:
+                    o_set = list(set(o_set) | {"N"})
+                if E(dkey) in aug:
+                    d_set = list(set(d_set) | {"N"})
+            dwalk = (layers["weekday"].base.dest_walk("16")
+                     if dkey == ("N", "8st") and okey != ("C", "10")
+                     else layers["weekday"].base.alight_walk("8st")
+                     if okey == ("C", "10") else 0.0)
+            opts = layers["weekday"].options(okey, dkey, scen, o_set, d_set,
+                                             0.0, dwalk, 2.0, stab)
+            if opts:
+                b = min(opts, key=lambda o: o["cost"])
+                rows[scen] = (f"cost={b['cost']:.2f} best={b['r1']}"
+                              f"{'->' + b['r2'] if b['r2'] else ''}"
+                              f"{'@' + b['node'] if b['node'] else ''} "
+                              f"(wait {b['w1'] + (b['w2'] if b['r1'] != b['r2'] else 0):.1f}"
+                              f" ride {b['s1'] + b['s2']:.1f})")
+            else:
+                rows[scen] = "UNSERVED"
+        showcase_cells[name] = rows
+    log("showcase cells done")
+
+    # -------------------------------------------------------- silver MC
+    lw = layers["weekday"]
+    silver = meta["silver"]
+    ckey = lw.base.resolve(silver["origin_complex"], silver["origin_name"])
+    campus_i = WALK_APS.index("campus")
+    walk = corridor.walk_matrix
+    silver_rows = []
+    for scen in S.SCENARIO_ORDER:
+        wp = wp_c
+        dw = DULL_DEFAULT if uses_dwell(scen) else None
+        stab = tables[("weekday", scen, dw)]
+        costs = {}
+        for ap in ALIGHTS:
+            akey = lw.base._E(("N", ap))
+            ow = lw.base.alight_walk(ap)
+            d_set = list(ALIGHT_LABEL[ap])
+            if (scen in ("B", "C", "G")) and ap == "8st" and "N" not in d_set:
+                d_set.append("N")
+            opts = lw.options(ckey, akey, scen, ["N", "R", "W"], d_set,
+                              0.0, wp * ow, wp, stab)
+            if opts:
+                costs[ap] = min(o["cost"] for o in opts)
+        if not costs:
+            silver_rows.append([scen, "UNSERVED all alights"])
+            continue
+        bap = min(costs, key=costs.get)
+        row = [f"{scen:5s} best-alight={bap:5s} analytic={costs[bap]:6.1f}"]
+        mref = ChoiceModel(corridor, lw.hooks(scen, dw if dw is not None
+                                              else 120.0),
+                           day_type="weekday", verbose=False)
+        akey = lw.base._E(("N", bap))
+        d_set = list(ALIGHT_LABEL[bap])
+        if (scen in ("B", "C", "G")) and bap == "8st" and "N" not in d_set:
+            d_set.append("N")
+        ow = lw.base.alight_walk(bap)
+        for hour in silver["hours"]:
+            ch = mref.choose(ckey, akey, ["N", "R", "W"], d_set, hour,
+                             0.0, wp * ow)
+            if ch:
+                mc = mref.mc_cost(ch, ckey, akey, hour, 0.0, wp * ow)
+                if mc is not None:
+                    row.append(f"MC{hour:02d}h p50={np.median(mc):5.1f}"
+                               f" p90={np.percentile(mc, 90):5.1f}")
+        silver_rows.append(row)
+    log("silver stream done")
+
+    # ---------------------------------------------------- latent summary
+    latent_summary = []
+    if len(latent):
+        for r in latent[(latent["vot"] == vo_c)
+                        & (latent["f_new"] == fn_c)
+                        & (latent["wp"] == wp_c)
+                        & (latent["p_mult"] == pm_c)
+                        & (latent["dwell_s"] == 120.0)].itertuples():
+            latent_summary.append(
+                [f"{r.scenario} {r.s_stream:9s} {r.archetype:9s} "
+                 f"latent={r.latent_min_per_day:9.0f} min/day "
+                 f"(${r.latent_usd_per_day:8.0f}/day)"])
+    log("latent summary done")
+
+    # -------------------------------------------------------------- out
+    os.makedirs(os.path.join(PROJECT, "data", "processed"), exist_ok=True)
+    os.makedirs(os.path.join(PROJECT, "reports"), exist_ok=True)
+    res.to_csv(os.path.join(PROJECT, "data", "processed",
+                            "scenarios_results.csv"), index=False)
+
+    key_stats = {}
+    for scen in S.SCENARIO_ORDER:
+        r = res[(res["scenario"] == scen) & (res["vot"] == vo_c)
+                & ((res["dwell_s"].astype(str) == "120.0")
+                   | (res["dwell_s"].astype(str) == "na"))]
+        if not len(r):
+            continue
+        v = r["dusd_per_day"].to_numpy()
+        key_stats[scen] = dict(n_points=int(len(v)),
+                               min=float(np.min(v)), max=float(np.max(v)),
+                               median=float(np.median(v)),
+                               positive_share=float((v > 0).mean()))
+
+    # base-A service coverage, from the pass cache (zero extra cost):
+    # shapes with zero options in scenario A. They are structurally unserved
+    # in EVERY scenario (A-G only touch 8st/N/R-W service), so they cancel
+    # in scenario deltas; absolute levels are over the served set only.
+    # Must be computed BEFORE the caveats list, which interpolates it.
+    unserved = {}
+    for dt in DTYPES:
+        pr = pass_cache[(dt, "A", dw_grid("A", grid)[0])]
+        nsh = int((pr["nopts"] == 0).sum())
+        if nsh:
+            us_rides = float(shapes[dt].loc[pr["nopts"] == 0, "rides"].sum())
+        else:
+            us_rides = 0.0
+        unserved[dt] = dict(n_shapes=nsh,
+                            rides_per_day=us_rides,
+                            share_of_rides=us_rides / max(
+                                float(shapes[dt]["rides"].sum()), 1e-9))
+
+    caveats = [
+        "all times are PUBLISHED (planned) service - no delays, crowding, or bunching; the scenario delta is the clean scheduled effect",
+        f"base-A service coverage: {unserved['weekday']['share_of_rides']:.1%} of weekday rides / {unserved['weekend']['share_of_rides']:.1%} of weekend rides are structurally unserved in EVERY scenario (the 424-complex demand grid spans all of NYC; the model is direct-or-one-transfer over the 11-node BMT corridor, and node keys like '34st' conflate the Herald/Penn station complexes, so a complex's own route label can fail to match its resolved key's measured callers) - these cancel in scenario deltas and only bound absolute levels; see DATA_DICTIONARY use_stops.json (Session 18: the 32-stop node slice alone left 95.8% unserved)",
+        "day-level expected waits; the 8am/5pm Monte-Carlo showcase (mc_size 300, seed 20261030) is the hour-filtered view (the day-vs-peak wait difference is ~10-20% on the BMT locals)",
+        "legs into zero-arrival stops (8st/14st/49st) use the corridor-v2 dep->dep - dwell synthesis (per-line medians); the dwell sweep {20,50,90,120 s} covers the uncertainty and only B/C/F/G depend on it (120 s = the measured per-line N level)",
+        "through-stream seasonality = the coarse 2025-target index proxy (swept 0.8-1.2); origin door walks = 0 (scenario-invariant, cancel in deltas); 1 min walk = wp min riding (swept 1-3)",
+        "B/C create dir-1 8st service the measured world lacks; where no local sample exists the running is proxied by the reverse-direction block (the 14st<->8st block is 0.67 min flat in both directions). The real hooked model cannot express these segments, so the self-test matches on the shared option set and classifies the extras (all N-new-stop family)",
+        "rider options are LABEL-filtered: a route must be in the endpoint entrance label AND physically call it (choice.py options_for: measured service sets feasibility/running, the label sets what the rider knows). The 8 St label '(R,W)' hides the measured Q sliver (21 trips/dir) and N sliver (4 trips, dir0) from 8 St-dest riders in the base - so F (Wolk kill) leaves 8 St-dest riders with ZERO labeled subway options (the Q sliver was never in their option set; it only appears in label-less service-level views like the 8am lever table) and the documented 14st-alight + 6.06-min walk fallback applies. Verified 2026-11-02 on a sample 8 St-dest OD: A = 12 options (no direct N) -> F = 0. Also verified: 100% of rep-day weekend N stops at 8 St (213/213 trips/dir), so B/C's weekend benefit is a SIGNAGE-REVELATION effect (16 -> 22 options, best 38.3 -> 34.2 min), not new physical service",
+        "E_as shuttle wait/ride = the published AY2026-27 715B-hub gap distribution (within-service; E[wait] ~8-16 min by day class, ZERO winter break, the ~5.8-h summer hole); a rider arriving during a no-service window is not modeled (best-case within service); the campus rider then walks 14th&Irving -> door (~8.98 min building mean) which is why E is dominated for the core campus (session-11)",
+        "the latent streams (B/C/G) use the session-11 per-call levels (S1 night / S2 weekend-day / S3 weekday-day reference / S3shaped peak-weighted) x the 8st OD partner shares; f_new = the share of latent riders who are currently non-riders (their WTP proxied by the p90 of served partners' current cost); the reported latent (res column, headline, annual $) is at the canonical f_new = "
+        f"{fn_c} (the res rows carry no f_new dimension, and summing the benefit over the f_new sweep would triple-count it); latent counts are NOT season-scaled (the S-stream is a weekday-day estimate) - an UPPER BOUND on the captured+new demand, not a point estimate",
+        "F/G 8st-endpoint shapes that lose their last subway option get a documented service-substitution fallback: alight/first-board at 14st/w4 + walk (14st->8st 6.06 min)",
+        "service-removal costs are counted at the rider's current cost (a lower bound on the true loss); captured demand where the baseline is unserved counts 0 (no WTP evidence)",
+        "the rep-day mid-March-2025 BMT world is the baseline (the in-year 2026 re-issues and the Q01 limited-platform correction are documented in the dictionary)",
+    ]
+    sh_as = S.load_shuttle("as_is")
+    # (unserved = base-A coverage, computed above before the caveats list)
+    meta_out = dict(
+        built=time.strftime("%Y-%m-%d %H:%M:%S"),
+        version="scenarios v1 (session 25)",
+        git_tip=os.popen("git rev-parse --short HEAD").read().strip(),
+        grid=grid, quick=bool(args.quick),
+        n_cells=int(len(tab)), n_shapes=int(len(shapes_all)),
+        shapes_per_dt={dt: int(len(shapes[dt])) for dt in DTYPES},
+        riders_per_day=float(tab["rides"].sum()),
+        unserved_base_A=unserved,
+        selftest={k: str(v) for k, v in selftest.items()},
+        shuttle_params={a: (None if v is None else dict(
+            day_type=v[0], n_gaps=int(len(v[1])),
+            e_wait_min=float(np.mean(v[1])) / 2.0,
+            wait_med_min=float(np.median(v[1])),
+            ride_min=float(v[2]))) for a, v in sh_as.items()}
+        | {"re_serviced": dict(e_wait_min=2.5, ride_min=5.0,
+                               all_season=True)},
+        known_anchors={k: v for k, v in KNOWN_ANCHORS.items()},
+        key_stats=key_stats,
+        caveats=caveats,
+        runtime_s=time.time() - t0,
+    )
+    with open(os.path.join(PROJECT, "data", "processed",
+                           "scenarios_meta.json"), "w") as f:
+        json.dump(meta_out, f, indent=2, default=str)
+    write_report(os.path.join(PROJECT, "reports", "scenarios_report.txt"),
+                 meta_out, res, lever, showcase_cells, silver_rows,
+                 latent_summary, time.time() - t0, grid, args.quick)
+    log(f"total run time {time.time() - t0:.0f}s")
+    log("wrote data/processed/scenarios_results.csv + scenarios_meta.json"
+        " + reports/scenarios_report.txt")
+
+
+if __name__ == "__main__":
+    main()

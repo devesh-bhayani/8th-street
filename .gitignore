@@ -4,6 +4,7 @@ __pycache__/
 data/raw/
 data/processed/
 !data/DATA_DICTIONARY.md
+reports/
 .ipynb_checkpoints/
 .DS_Store
 cache/

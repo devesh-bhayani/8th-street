@@ -1,0 +1,752 @@
+#!/usr/bin/env python
+"""
+Phase 4 — scenarios: the A–F intervention menu (plus G, the combined lever)
+run over the measured corridor + the 982,968-cell demand surface.
+
+This is the locked session-15/17 design, restated in PLAN 8.6 Next-1:
+ONE heavy pass per (day type) over the demand shapes, producing per-option
+cost-component values; every scenario then re-argmins and re-aggregates
+vectorized, and the assumption-space sweeps (dwell, walk penalty, p_campus,
+through scale, latent split, VoT, equity) are cheap re-computations.
+
+The scenario menu (2025 = baseline year; the data picks the winner)
+--------------------------------------------------------------------
+  A   status quo — the measured 2025 rep-day world, measured entrance labels.
+  B   N stops at 8 St-NYU — the limited N pattern gains the 8 St bit
+      (the limited pattern becomes times/34/14/8/canal; the 4-trip
+      northbound sliver already stops there).
+  C   N lower-local — local through the whole lower section (8st, prince,
+      canal, hall, whitehall all called; the southern terminus extends
+      8 St -> Whitehall). The strongest N variant.
+  D   R/W headway x0.5 — local frequency doubled on the R and W (the
+      Wolk-INVERSE: give the stop's riders more service WITHOUT adding the
+      stop's network cost).
+  E   shuttle — E_as: the existing NYU Route E/W exactly as published
+      (session 11: hub waits 10/10/17/27 min by day class, ZERO winter-
+      break service, a ~5.8-h summer hole, 5-min ride 715B->14th&Irving);
+      E_rs: "massively re-serviced" (5-min headways, all day classes, no
+      holes) — a service EXPANSION, not the current bus.
+  F   Wolk-style kill — the R and W no longer stop at 8 St-NYU. The 8 St
+      station loses the local service its riders actually use; pass-through
+      R/W segments get the NEGATIVE inscost (removing the stop saves its
+      dwell + slowdown — the Wolk benefit side).
+  G   B + F combined — "the 8 St stop moves to the N": the N stops at 8 St
+      AND the R/W drop it. The coherent package answer to the lever question.
+
+How a scenario is expressed (choice.py's Hooks vocabulary, verbatim)
+---------------------------------------------------------------------
+  ride_delta {(route, from, to): minutes}     — B/C: N segments; F/G: R/W.
+  headway_override {(route, key, dir): gaps}  — B/C: new-stop keys -> all-N.
+  headway_mult {route: factor}                — D: {R: 0.5, W: 0.5}.
+  kill_keys {(route, key)}                    — F/G: every 8 St key of R/W.
+  shuttle {day_type -> (wait_gaps, ride_min)} — E: the last-mile option.
+A real hooked ChoiceModel reproduces the same per-cell costs as this module
+(run_scenarios self-tests the two against each other on the showcase cells).
+
+B/C ride accounting (a documented refinement over the session-15 note)
+----------------------------------------------------------------------
+choice.py's docstring adds the full inscost to the segment mean. That
+over-counts by the local share: the segment mean mixes LIMITED and LOCAL N
+samples, and only the limited trips change pattern under B/C. We measure
+the split instead (per (a,b) segment, per dir):
+    m_X(a->b) = m_base + f_limited * inscost_X(a->b)
+  * f_limited = the fraction of the segment's sample trips that do NOT call
+    8 St in the measured world (the pattern that changes under B/C).
+    Weekday N: 218 of 222 rep-day trips are limited; weekend N: 100% local
+    -> f_limited = 0, so B/C make NO running change on weekends (the
+    measured truth: weekend N already runs local). BUT B/C are NOT
+    weekend no-ops overall: the LABEL channel (the endpoint label gains N,
+    verified 2026-11-02 against the rep-day world: 100% of 213 weekend
+    trips/dir already stop at 8 St) reveals the measured weekend N to
+    8 St-dest riders whose '(R,W)' label hides it - a signage effect,
+    not new physical service (sample 8 St-dest OD: 16 -> 22 options,
+    best 38.3 -> 34.2 min).
+  * a segment whose 8 St (etc.) ENDPOINT is a new stop has f_limited = 0 in
+    the measured world (limited trips never called that endpoint) -> B/C/A
+    agree on its ride: the docstring rule "a new stop that IS the segment
+    endpoint adds nothing (its dwell belongs to the station)". When the
+    local pool is empty there too (the weekday sliver is 100% northbound,
+    so dir-1 8 St segments have no measured sample) the counterfactual
+    running is proxied by the REVERSE-direction same-block samples (the
+    14 St<->8 St block is 0.67 min flat in both directions).
+  * inscost_X(a->b) = sum over every NEW stop s strictly BETWEEN a and b of
+      dwell_s + slowdown(a->b, s)
+    where the span is MEASURED (fraction of local trips calling a,b that
+    pass s in between; a scheduled timetable makes the fraction ~0 or ~1),
+    dwell_s = the per-line planned-dwell median (8 St has 0% measured arr,
+    so the per-line N 120 s is the corridor-v2 synthesis level — swept
+    {20,50,90,120} s in run_scenarios) and
+    slowdown(a->b, s) = mean(local a->s->b split) - mean(limited a->b),
+    same endpoints, measured per direction (the choice.py docstring rule).
+  * headway: every N now calls the new stops -> the effective wait there =
+    the ALL-N headway, proxied by the N headway at 14 St (every N calls it;
+    rep-day weekday: dir0 n=109 / dir1 n=111 gaps, E[wait] ~4.2/4.2 min).
+    Applied to the 8 St node key AND every complex key at the newly-served
+    station, in BOTH dirs, even where the measured world had no gap at all
+    (dir-1 8 St: the limited N gets its first southbound 8 St service).
+    Keys the limited N already calls (canal/Q01, 14 St, times, 34 St) are
+    unchanged — the base headway there is already all-N.
+  * route-label augmentation (the session-18 gap, closed here): the MTA
+    entrance label at 8 St reads "(R,W)" — it omits the N by design of the
+    status quo. Under B/C/G the label gains N at every complex on the
+    newly-served station, so cells at those endpoints see the N option:
+    8 St = complex 16 (B, C, G); + 17 Prince St, 20 City Hall, 635
+    Whitehall (C). 14 St (602/607) and canal (623) already carry N.
+F: the kill set = {(R|W, k): k an 8 St key} (the 8 St node + complex 16 —
+  the only complexes at R21 in the entrances file); any option whose ride or
+  wait touches a killed key is infeasible. Pass-through R/W segments
+  (8 St strictly between a and b, tested on the measured R/W trips) get
+  base - (dwell_8st + slowdown_borrow); dwell per line (R 90/90 s, W 60/90 s
+  per the 2025 measured medians), slowdown BORROWED from the N
+  local-vs-limited 8 St figure (same BMT Broadway track — the choice.py
+  docstring rule).
+E: an extra LAST-MILE option for campus riders and the Silver stream:
+  alight C -> walk(C->hub) + shuttle wait + shuttle ride + walk(door),
+  best = min(subway best, shuttle best). hub = 715 Broadway (walk matrix:
+  0.93 min from 8 St, 8.64 from 14 St, 9.18 from W4, 3.42 from the Silver
+  door). Ride = 5 min 715B->14th&Irving (wknd Route W: 24 min); the final
+  walk = the building's 14 St-AP walk (14th&Irving is 2-4 blocks from the
+  14 St entrances — the session-11 note). As-is is infeasible in the
+  winter-break archetype (zero service) and brutal in summer (27-min hub
+  wait); re-serviced = 5-min headways (E[wait] = 2.5) all season.
+
+Caveats (inherited from corridor v2 / choice — all cancel in deltas unless
+noted)
+---------------------------------------------
+  * all times are PUBLISHED (planned) — no delays, crowding, or bunching;
+    the scenario delta is the clean scheduled effect.
+  * day-level expected waits (hour filtering only in the Monte-Carlo pass;
+    the day-vs-peak wait difference is ~10-20% on the BMT locals — covered
+    by the 8 am showcase MC per scenario).
+  * legs into zero-arr stops (8st/14st/49st) = dep->dep - 50 s: a constant
+    0-20 s bias, IDENTICAL in every scenario — cancels in deltas.
+  * through-stream seasonality = the coarse 2025-target index proxy (swept
+    0.8-1.2); origin door walks = 0 (scenario-invariant, cancel in deltas);
+    1 min walk costs 2 min riding (swept 1-3).
+  * the in-year re-issues of the 8.4 GB 2026 file and the Q01 limited-
+    platform correction (2025 limited N/Q stopped at Q01 all year) mean the
+    rep-day mid-March-2025 BMT world is the baseline; F/L/7-style in-year
+    variability is NOT in the world (documented in the dictionary).
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+if __package__ in (None, ""):  # allow `python src/simulation/scenarios.py`
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from simulation.corridor import Corridor, NODE_BASE_STOPS  # noqa: E402
+
+# NOTE: choice.options_for iterates NODE_BASE_STOPS (11 nodes incl. w4) for
+# the transfer leg; this module must use the same set or the option lists
+# (and min-cost tie-breaks) diverge from the real hooked model. BMT_NODES
+# (10 nodes, no w4) is the pattern-string node list only.
+from simulation.choice import (  # noqa: E402
+    ChoiceModel, Hooks, COMPLEX_ID_TO_AP, STRUCTURE)
+
+SIM_DEMAND = os.path.join(PROJECT, "data", "processed", "sim_demand.csv")
+SIM_META = os.path.join(PROJECT, "data", "processed", "sim_demand_meta.json")
+DWELL_MEASURE = os.path.join(PROJECT, "data", "processed", "dwell_measure.json")
+SHUTTLE_EVENTS = os.path.join(PROJECT, "data", "processed", "shuttle_events.csv")
+
+# the 6 stations whose service changes under the scenarios -> the complexes
+# at each (station_entrances.csv: one complex per base stop here)
+STATION_COMPLEXES = {
+    "8st": {"16"},
+    "prince": {"17"},
+    "hall": {"20"},
+    "whitehall": {"635"},
+    "canal": {"623"},
+    "14st": {"602", "607"},
+}
+
+
+def log(msg):
+    print(f"[scenarios] {msg}", flush=True)
+
+
+# --------------------------------------------------------------------------- #
+# the menu                                                                     #
+# --------------------------------------------------------------------------- #
+SCENARIOS = {
+    "A": {"name": "status quo",
+          "new_N_stops": frozenset(), "hw_mult": {}, "kill": False,
+          "shuttle": None},
+    "B": {"name": "N stops at 8 St-NYU",
+          "new_N_stops": frozenset({"8st"}), "hw_mult": {}, "kill": False,
+          "shuttle": None},
+    "C": {"name": "N lower-local (8st-prince-canal-hall-whitehall)",
+          "new_N_stops": frozenset({"8st", "prince", "hall", "whitehall"}),
+          "hw_mult": {}, "kill": False, "shuttle": None},
+    "D": {"name": "R/W headway x0.5 (frequency doubled)",
+          "new_N_stops": frozenset(), "hw_mult": {"R": 0.5, "W": 0.5},
+          "kill": False, "shuttle": None},
+    "E_as": {"name": "shuttle as-is (published AY2026-27 schedule)",
+             "new_N_stops": frozenset(), "hw_mult": {}, "kill": False,
+             "shuttle": "as_is"},
+    "E_rs": {"name": "shuttle massively re-serviced (5-min, all season)",
+             "new_N_stops": frozenset(), "hw_mult": {}, "kill": False,
+             "shuttle": "re_serviced"},
+    "F": {"name": "Wolk-style: R/W stop at 8 St-NYU eliminated",
+          "new_N_stops": frozenset(), "hw_mult": {}, "kill": True,
+          "shuttle": None},
+    "G": {"name": "combined: N stops at 8 St AND R/W drop it",
+          "new_N_stops": frozenset({"8st"}), "hw_mult": {}, "kill": True,
+          "shuttle": None},
+}
+SCENARIO_ORDER = list(SCENARIOS)
+
+
+def load_shuttle(variant: str) -> dict:
+    """archetype -> (day_type, wait_gaps_min_array, ride_min) for the last-
+    mile option, or None where the shuttle does not run.
+    as_is: real gap distribution from the published 715B hub events
+    (E[wait] = mean gap/2); winter break = no service (session 11);
+    re_serviced: 5-min headways every day class."""
+    if variant == "re_serviced":
+        g5 = np.array([5.0] * 8)
+        return {a: (("weekend" if a == "weekend" else "weekday"), g5, 5.0)
+                for a in ("sem_wd", "break_wd", "summer_wd", "weekend")}
+    ev = pd.read_csv(SHUTTLE_EVENTS)
+    hub = ev[ev["stop"] == "715 Broadway (hub)"]
+    gaps_by_dc = {}
+    for dc, g in hub.groupby("day_class"):
+        t = pd.to_datetime(g["clock"], format="%I:%M%p", errors="coerce")
+        mm = np.sort((t.dt.hour * 60 + t.dt.minute).dropna().unique() % 1440)
+        gaps = np.diff(mm)  # minutes-of-day differences = minutes
+        # within-service headways only: do NOT close the window — the
+        # last->first+24h wrap is the no-service hole (session-11: the
+        # ~5.8-h summer hole), not a headway a rider waits through.
+        gaps = gaps[(gaps > 0) & (gaps < 180)]
+        gaps_by_dc[dc] = gaps if len(gaps) else np.array([30.0])
+    amap = {
+        "sem_wd": ("weekday", gaps_by_dc.get("Route E (Mon-Thu)", np.array([30.0])), 5.0),
+        "summer_wd": ("weekday", gaps_by_dc.get("Route E (summer)", np.array([30.0])), 5.0),
+        "weekend": ("weekend", gaps_by_dc.get("Route W (Sat-Sun)", np.array([30.0])), 24.0),
+    }
+    amap["break_wd"] = None  # zero winter-break service
+    return amap
+
+
+# --------------------------------------------------------------------------- #
+# the scenario layer: one per (day type)                                       #
+# --------------------------------------------------------------------------- #
+class ScenarioLayer:
+    """All scenario-adjusted primitives for ONE day type, measured from the
+    corridor world. Tables are precomputed per (scenario, dwell) so the
+    per-shape option pass is pure dict lookups."""
+
+    def __init__(self, corridor: Corridor, day_type: str, verbose: bool = True):
+        self.c = corridor
+        self.dt = day_type
+        self.v = verbose
+        self.base = ChoiceModel(corridor, None, day_type=day_type, verbose=False)
+        self._E = self.base._E
+        self._tables = {}
+
+        # complexes per station (kill set / label augmentation)
+        self._complex_station_map = {
+            cid: node for node, cids in STATION_COMPLEXES.items() for cid in cids}
+        self.kill_keys = {("R", self._E(("N", "8st"))), ("W", self._E(("N", "8st")))}
+        for cid in STATION_COMPLEXES["8st"]:
+            ck = self._E(("C", cid))
+            self.kill_keys |= {("R", ck), ("W", ck)}
+        self.augment = {  # endpoint keys (node or complex) that gain an N label
+            "B": {self._E(("N", "8st"))} | {self._E(("C", c)) for c in STATION_COMPLEXES["8st"]},
+            "G": {self._E(("N", "8st"))} | {self._E(("C", c)) for c in STATION_COMPLEXES["8st"]},
+            "C": {self._E(("N", n)) for n in ("8st", "prince", "hall", "whitehall")}
+                 | {self._E(("C", c)) for n in ("8st", "prince", "hall", "whitehall")
+                    for c in STATION_COMPLEXES[n]},
+        }
+        # the all-N headway proxy for new-stop keys = N at 14 St (every N calls it)
+        self.hw_newstop = {}
+        for d in (0, 1):
+            h = self.base._head.get(("N", d), {}).get(self._E(("N", "14st")))
+            self.hw_newstop[d] = (float(np.mean(h)) / 2.0
+                                   if h is not None and len(h) else None)
+        # per-line per-direction planned-dwell medians (seconds)
+        self.dwell_line = self._load_dwell_lines()
+        # measured N segment split (limited vs local) per dir
+        self.n_seg = {d: self._build_n_segments(d) for d in (0, 1)}
+        if self.v:
+            for d in (0, 1):
+                n = sum(s["n_l"] + s["n_loc"] for s in self.n_seg[d].values())
+                log(f"  N {self.dt} dir{d}: {len(self.n_seg[d])} segments, "
+                    f"{n} sample-trip-endpoints")
+
+    def _load_dwell_lines(self) -> dict:
+        try:
+            dm = json.load(open(DWELL_MEASURE))
+            A = dm["2025_bmt"]["A_line_dir"]
+            out = {}
+            for line in ("N", "R", "W"):
+                for d in (0, 1):
+                    v = A.get(f"{line}|dir{d}")
+                    out[(line, d)] = float(v["med_s"]) if v else 50.0
+            return out
+        except Exception as e:
+            log(f"  WARN: dwell table unreadable ({e}); Wolk 50 s fallback")
+            return {(l, d): 50.0 for l in ("N", "R", "W") for d in (0, 1)}
+
+    # ------------------------------------------------------------ N segments
+    def _build_n_segments(self, d: int) -> dict:
+        """(a_enc, b_enc) -> {n_l, n_loc, m_l, m_loc, m_base, f_l} for every
+        (a,b) segment the N (dir d) has measured samples for. The limited
+        class = trips NOT calling 8 St (the pattern that changes under B/C)."""
+        c, E = self.c, self._E
+        km = c._keymat(self.dt, "N", d)
+        n, kmax = km["n"], km["kmax"]
+        out = {}
+        if n == 0:
+            return out
+        enc = km["enc"]
+        idx = np.arange(kmax)
+        p8 = enc == E(("N", "8st"))
+        is_loc = p8.any(axis=1)
+        present = enc == enc  # NaN padding: nan != nan, so != nan selects ALL
+        keys = list(np.unique(enc[present]))
+        for a in keys:
+            pa = enc == a
+            posa = np.where(pa, idx[None, :], kmax).min(axis=1).astype(float)
+            posa[~pa.any(axis=1)] = np.nan
+            for b in keys:
+                if b == a:
+                    continue
+                pb = enc == b
+                posb = np.where(pb, idx[None, :], kmax).min(axis=1).astype(float)
+                posb[~pb.any(axis=1)] = np.nan
+                ok = np.isfinite(posa) & np.isfinite(posb) & (posa < posb)
+                if not ok.any():
+                    continue
+                ii = np.arange(n)[ok]
+                vals = (km["arr"][ii, posb[ok].astype(int)]
+                        - km["dep"][ii, posa[ok].astype(int)])
+                vals = vals[np.isfinite(vals) & (vals > -5)]
+                if not len(vals):
+                    continue
+                il = is_loc[ii]
+                n_l = int((~il).sum())
+                n_loc = int(il.sum())
+                out[(a, b)] = dict(
+                    n_l=n_l, n_loc=n_loc,
+                    m_l=float(vals[~il].mean()) if n_l else None,
+                    m_loc=float(vals[il].mean()) if n_loc else None,
+                    m_base=float(vals.mean()),
+                    f_l=(n_l / len(vals) if len(vals) else 0.0))
+        return out
+
+    # --------------------------------------------------------- span / slowdown
+    def _span_newstops(self, d: int, a_enc: str, b_enc: str,
+                        new_stops: frozenset) -> list:
+        """New stops strictly BETWEEN a and b, tested on LOCAL N trips (the
+        superset pattern; the schedule makes the fraction ~0 or ~1)."""
+        if not len(new_stops):
+            return []
+        km = self.c._keymat(self.dt, "N", d)
+        n, kmax = km["n"], km["kmax"]
+        if n == 0:
+            return []
+        enc, idx, E = km["enc"], np.arange(kmax), self._E
+        is_loc = (enc == E(("N", "8st"))).any(axis=1)
+        pa, pb = enc == a_enc, enc == b_enc
+        iia = np.arange(n)[is_loc & pa.any(axis=1) & pb.any(axis=1)]
+        if not len(iia):
+            return []
+        posa = np.where(pa[iia], idx[None, :], kmax).min(axis=1)
+        posb = np.where(pb[iia], idx[None, :], kmax).min(axis=1)
+        lo = np.minimum(posa, posb)
+        hi = np.maximum(posa, posb)
+        out = []
+        for s in new_stops:
+            ps = np.where(enc[iia] == E(("N", s)), idx[None, :], kmax).min(axis=1)
+            frac = float((np.isfinite(ps) & (ps > lo) & (ps < hi)).mean())
+            if frac >= 0.5:
+                out.append(s)
+        return out
+
+    def _seg_mean(self, d: int, fr: str, to: str, only=None) -> float | None:
+        """Mean running fr->to for N (dir d) over the (optionally class-
+        filtered) trips that call both; the choice._prep convention."""
+        km = self.c._keymat(self.dt, "N", d)
+        n, kmax = km["n"], km["kmax"]
+        if n == 0:
+            return None
+        enc, idx = km["enc"], np.arange(kmax)
+        pf, pt = enc == fr, enc == to
+        posf = np.where(pf, idx[None, :], kmax).min(axis=1).astype(float)
+        pos_t = np.where(pt, idx[None, :], kmax).min(axis=1).astype(float)
+        posf[~pf.any(axis=1)] = np.nan
+        pos_t[~pt.any(axis=1)] = np.nan
+        ok = np.isfinite(posf) & np.isfinite(pos_t) & (posf < pos_t)
+        if only is not None:
+            ok &= only
+        if not ok.any():
+            return None
+        ii = np.arange(n)[ok]
+        vals = (km["arr"][ii, pos_t[ok].astype(int)]
+                - km["dep"][ii, posf[ok].astype(int)])
+        vals = vals[np.isfinite(vals) & (vals > -5)]
+        return float(vals.mean()) if len(vals) else None
+
+    def _slowdown(self, d: int, a_enc: str, b_enc: str, s_enc: str) -> float | None:
+        """slowdown(a->b via s) = mean(local a->s->b split) - mean(limited
+        a->b), same endpoints, per the choice.py docstring."""
+        km = self.c._keymat(self.dt, "N", d)
+        if km["n"] == 0:
+            return None
+        is_loc = (km["enc"] == self._E(("N", "8st"))).any(axis=1)
+        ms = self._seg_mean(d, a_enc, s_enc, only=is_loc)
+        mb = self._seg_mean(d, a_enc, b_enc, only=~is_loc)
+        if ms is None or mb is None:
+            return None
+        return ms - mb
+
+    def _station_of_key(self, key_enc: str):
+        if key_enc.startswith("N:"):
+            return key_enc.split(":", 1)[1]
+        return self._complex_station_map.get(key_enc.split(":", 1)[1])
+
+    # --------------------------------------------------- precomputed scenario tables
+    def tables(self, scen: str, dwell: float | None = None) -> dict:
+        """Per-(scenario, dwell) memoized adjustment tables:
+          n_ride:   {d: {(a,b): m_X or None}}            — B/C/G N segments
+          rw_ride: {(rt,d,a,b): m_X or None}            — F/G R/W segments
+          hw_ov:   {(rt,key,d): wait}                   — B/C new-stop keys
+          hw_kill: {(rt,key)}                           — F/G
+        None entries for the scenario's inactive families (A, D, E)."""
+        key = (scen, None if dwell is None else round(float(dwell), 4))
+        if key in self._tables:
+            return self._tables[key]
+        spec = SCENARIOS[scen]
+        tab = dict(n_ride={0: {}, 1: {}}, rw_ride={}, hw_ov={}, hw_kill=set())
+
+        if spec["new_N_stops"]:
+            for d in (0, 1):
+                dw_min = (dwell if dwell is not None
+                          else self.dwell_line[("N", d)]) / 60.0
+                for (a, b), seg in self.n_seg[d].items():
+                    m_base = seg["m_base"]
+                    f_l = seg["f_l"]
+                    end_new = self._station_of_key(a) in spec["new_N_stops"] \
+                        or self._station_of_key(b) in spec["new_N_stops"]
+                    if f_l <= 1e-9:
+                        # no limited trips in this segment's pool: B/C/A agree
+                        # unless an endpoint is a new stop (then the limited
+                        # pool's counterfactual running == the local's)
+                        if end_new and (seg["m_loc"] is not None
+                                        or seg["m_l"] is not None):
+                            tab["n_ride"][d][(a, b)] = (
+                                seg["m_loc"] if seg["m_loc"] is not None
+                                else seg["m_l"])
+                        continue
+                    if end_new:
+                        # endpoint is a new stop: the limited's counterfactual
+                        # running == the local's (same block, same in-between
+                        # stops); the dwell belongs to the station, not the leg
+                        tab["n_ride"][d][(a, b)] = (
+                            seg["m_loc"] if seg["m_loc"] is not None
+                            else seg["m_l"])
+                        continue
+                    span = self._span_newstops(d, a, b, spec["new_N_stops"])
+                    ins = 0.0
+                    for s in span:
+                        slow = self._slowdown(d, a, b, self._E(("N", s)))
+                        ins += dw_min + (0.0 if slow is None else slow / 60.0)
+                    tab["n_ride"][d][(a, b)] = m_base + f_l * ins
+            # headway overrides: every key at a newly-served station, both
+            # dirs, even where the measured world had no gap there (dir-1 8 St)
+            for node in spec["new_N_stops"]:
+                ks = {self._E(("N", node))} | {self._E(("C", c))
+                                               for c in STATION_COMPLEXES[node]}
+                for d in (0, 1):
+                    if self.hw_newstop[d] is None:
+                        continue
+                    for k in ks:
+                        tab["hw_ov"][("N", k, d)] = self.hw_newstop[d]
+        if spec["kill"]:
+            tab["hw_kill"] = set(self.kill_keys)
+            e8 = self._E(("N", "8st"))
+            for rt in ("R", "W"):
+                for d in (0, 1):
+                    reach = self.base._reach.get((rt, d), {})
+                    dw_min = (dwell if dwell is not None
+                              else self.dwell_line[(rt, d)]) / 60.0
+                    km = self.c._keymat(self.dt, rt, d)
+                    if km["n"] == 0:
+                        continue
+                    enc, idx, kmax = km["enc"], np.arange(km["kmax"]), km["kmax"]
+                    p8 = enc == e8
+                    # all (a,b) segments of this (rt,d)
+                    present = enc == enc  # NaN padding (nan != nan selects all)
+                    keys = list(np.unique(enc[present]))
+                    for a in keys:
+                        pa = enc == a
+                        posa = np.where(pa, idx[None, :], kmax).min(axis=1).astype(float)
+                        posa[~pa.any(axis=1)] = np.nan
+                        for b in keys:
+                            if b == a:
+                                continue
+                            pb = enc == b
+                            posb = np.where(pb, idx[None, :], kmax).min(axis=1).astype(float)
+                            posb[~pb.any(axis=1)] = np.nan
+                            ok = np.isfinite(posa) & np.isfinite(posb) & (posa < posb)
+                            base = reach.get(a, {}).get(b)
+                            if base is None:
+                                continue
+                            if a == e8 or b == e8:
+                                continue  # the kill removes these endpoints
+                            if not ok.any():
+                                continue
+                            posa_i = np.where(pa, idx[None, :], kmax).min(axis=1)[ok]
+                            posb_i = np.where(pb, idx[None, :], kmax).min(axis=1)[ok]
+                            p8_i = np.where(p8, idx[None, :], kmax).min(axis=1)[ok]
+                            lo = np.minimum(posa_i, posb_i)
+                            hi = np.maximum(posa_i, posb_i)
+                            inspan = np.isfinite(p8_i) & (p8_i > lo) & (p8_i < hi)
+                            if inspan.mean() < 0.5:
+                                continue
+                            slow = self._slowdown(d, a, b, e8)
+                            tab["rw_ride"][(rt, d, a, b)] = (
+                                base[1] - (dw_min + (0.0 if slow is None else slow / 60.0)))
+        self._tables[key] = tab
+        return tab
+
+    # --------------------------------------------------------- scenario primitives
+    def ride(self, rt: str, d: int, frm: str, to: str, scen: str,
+             tab: dict) -> float | None:
+        spec = SCENARIOS[scen]
+        if spec["new_N_stops"] and rt == "N":
+            v = tab["n_ride"][d].get((frm, to))
+            if v is not None:
+                return v
+            # not in the scenario table: unchanged from base, UNLESS the
+            # segment is a counterfactual endpoint segment (proxy below)
+            spec_new = spec["new_N_stops"]
+            end_new = self._station_of_key(frm) in spec_new or \
+                self._station_of_key(to) in spec_new
+            if end_new:
+                seg = self.n_seg[d].get((frm, to))
+                if seg is None:  # reverse-direction proxy (dir-1 8st etc.)
+                    seg = self.n_seg[1 - d].get((to, frm))
+                if seg is not None:
+                    return seg["m_loc"] if seg["m_loc"] is not None else seg["m_l"]
+                return None
+            entry = self.base._reach.get((rt, d), {}).get(frm, {}).get(to)
+            return entry[1] if entry else None
+        if spec["kill"] and rt in ("R", "W"):
+            v = tab["rw_ride"].get((rt, d, frm, to))
+            if v is not None:
+                return v
+            if (rt, frm) in tab["hw_kill"] or (rt, to) in tab["hw_kill"]:
+                return None
+            entry = self.base._reach.get((rt, d), {}).get(frm, {}).get(to)
+            return entry[1] if entry else None
+        entry = self.base._reach.get((rt, d), {}).get(frm, {}).get(to)
+        return entry[1] if entry else None
+
+    def headway(self, rt: str, d: int, key: str, scen: str,
+                tab: dict) -> float | None:
+        spec = SCENARIOS[scen]
+        if spec["kill"] and (rt, key) in tab["hw_kill"]:
+            return None
+        if spec["new_N_stops"] and rt == "N":
+            if (rt, key, d) in tab["hw_ov"]:
+                return tab["hw_ov"][(rt, key, d)]
+        h = self.base._head.get((rt, d), {}).get(key)
+        if h is None or not len(h):
+            return None
+        w = float(np.mean(h)) / 2.0
+        if rt in spec["hw_mult"]:
+            w *= spec["hw_mult"][rt]
+        return w
+
+    def hooks(self, scen: str, dwell: float | None = None) -> Hooks:
+        """A real choice.py Hooks instance implementing this scenario — for
+        the run_scenarios self-test and the Monte-Carlo showcase pass."""
+        tab = self.tables(scen, dwell)
+        ride_delta = {}
+        for d in (0, 1):
+            for (a, b), v in tab["n_ride"][d].items():
+                base = self.base._reach.get(("N", d), {}).get(a, {}).get(b)
+                m_base = base[1] if base else None
+                if v is None or m_base is None:
+                    continue
+                if abs(v - m_base) > 1e-9:
+                    ride_delta[("N", a, b)] = v - m_base
+        for (rt, d, a, b), v in tab["rw_ride"].items():
+            base = self.base._reach.get((rt, d), {}).get(a, {}).get(b)
+            m_base = base[1] if base else None
+            if v is None or m_base is None:
+                continue
+            if abs(v - m_base) > 1e-9:
+                ride_delta[(rt, a, b)] = v - m_base
+        # hw_ov values are expected WAITS (mean(gaps)/2 at the 14st proxy);
+        # choice.py's headway() treats override entries as gap samples and
+        # halves them again, so double them to stay like-for-like
+        hw_override = {k: np.full(2, 2.0 * v)
+                       for k, v in tab["hw_ov"].items()}
+        hw_mult = dict(SCENARIOS[scen]["hw_mult"])
+        kill = set(tab["hw_kill"])
+        return Hooks(ride_delta=ride_delta, headway_override=hw_override,
+                     headway_mult=hw_mult, kill_keys=kill)
+
+    # ------------------------------------------------------------ the option pass
+    def options(self, o_key, d_key, scen: str, o_set=None, d_set=None,
+                o_walk: float = 0.0, d_walk: float = 0.0, wp: float = 2.0,
+                tab: dict | None = None) -> list:
+        """All feasible options for one shape under one scenario, with
+        per-leg components. Mirrors choice.options_for EXACTLY (feasibility,
+        the same-route-transfer skip, the w2=0 fallback for called-but-
+        sparse keys) with ride/wait taken through the scenario primitives."""
+        m = self.base
+        o_key, d_key = m._E(o_key), m._E(d_key)
+        tab = tab if tab is not None else self.tables(scen)
+        allowed = lambda rt, s: (s is None or rt in s)
+        opts = []
+        for d in (0, 1):
+            for rt in self.c.routes:
+                if not allowed(rt, d_set) or not allowed(rt, o_set):
+                    continue
+                ride = self.ride(rt, d, o_key, d_key, scen, tab)
+                wait = self.headway(rt, d, o_key, scen, tab)
+                if ride is None or wait is None:
+                    continue
+                cost = wp * (o_walk + d_walk) + wait + ride
+                opts.append({"kind": 0, "r1": rt, "r2": None, "node": None,
+                             "dir": d, "w1": wait, "s1": ride, "w2": 0.0,
+                             "s2": 0.0, "tpen": 0.0, "cost": cost})
+            for node in NODE_BASE_STOPS:
+                nkey = m._E(("N", node))
+                r1s = []
+                for rt in self.c.routes:
+                    if not allowed(rt, o_set):
+                        continue
+                    s1 = self.ride(rt, d, o_key, nkey, scen, tab)
+                    w1 = self.headway(rt, d, o_key, scen, tab)
+                    if s1 is not None and w1 is not None:
+                        r1s.append((rt, s1, w1))
+                if not r1s:
+                    continue
+                r2s = []
+                for rt in self.c.routes:
+                    if not allowed(rt, d_set):
+                        continue
+                    s2 = self.ride(rt, d, nkey, d_key, scen, tab)
+                    if s2 is None:
+                        continue
+                    w2 = self.headway(rt, d, nkey, scen, tab)
+                    if w2 is None:
+                        w2 = 0.0  # called but <2 gap samples (choice.py rule)
+                    r2s.append((rt, s2, w2))
+                for r1, s1, w1 in r1s:
+                    for r2, s2, w2 in r2s:
+                        if r1 == r2 and any(o["r1"] == r1 and o["kind"] == 0
+                                             and o["dir"] == d for o in opts):
+                            continue  # same-route transfer == direct (choice.py)
+                        tpen = (m.transfer_same if STRUCTURE[r1] == STRUCTURE[r2]
+                                else m.transfer_cross)
+                        cost = (wp * (o_walk + tpen + d_walk) + w1 + s1
+                                + (w2 if r1 != r2 else 0.0) + s2)
+                        opts.append({"kind": 1, "r1": r1, "r2": r2,
+                                     "node": node, "dir": d, "w1": w1,
+                                     "s1": s1, "w2": w2, "s2": s2,
+                                     "tpen": tpen, "cost": cost})
+        return opts
+
+
+# --------------------------------------------------------------------------- #
+# the shape universe                                                           #
+# --------------------------------------------------------------------------- #
+def load_demand(corridor: Corridor, verbose: bool = True):
+    """sim_demand.csv -> the servable cell table + the deduplicated shape
+    universe. Cost is SHAPE-level (choice.py computes day-level means; the
+    hour enters only in the MC pass), so 982,968 cells collapse to a few
+    thousand shapes and the heavy option pass runs once per shape."""
+    tab = pd.read_csv(SIM_DEMAND, dtype={"origin": str, "dest": str,
+                                         "origin_name": str, "dest_name": str,
+                                         "day_class": str}, low_memory=False)
+    for col in ("origin_routes", "dest_routes"):
+        tab[col] = tab[col].map(
+            lambda s: tuple(ast.literal_eval(s)) if isinstance(s, str) else tuple(s))
+    m = ChoiceModel(corridor, None, day_type="weekday", verbose=False)
+    t0 = time.time()
+    # resolve per unique (id, name) pair (~424 complexes): the old
+    # groupby-apply both crashed on pandas 3.x (include_groups=False drops
+    # the key columns the lambda referenced) and was ~1 min over 982k rows
+    uo = tab[["origin", "origin_name"]].drop_duplicates()
+    res_o = {tuple(r): m.resolve(*r)
+             for r in uo.itertuples(index=False, name=None)}
+    ud = tab[["dest", "dest_name"]].drop_duplicates()
+    res_d = {tuple(r): m.resolve(*r)
+             for r in ud.itertuples(index=False, name=None)}
+    tab["o_key"] = [res_o[(o, n)]
+                     for o, n in zip(tab["origin"], tab["origin_name"])]
+    tab["d_key"] = [res_d[(o, n)]
+                     for o, n in zip(tab["dest"], tab["dest_name"])]
+    if verbose:
+        uns = tab["o_key"].isna().sum() + tab["d_key"].isna().sum()
+        log(f"resolved {len(tab):,} cells in {time.time() - t0:.0f}s; "
+            f"unresolved endpoints: {uns:,.0f} cell-endpoints")
+    tab = tab.dropna(subset=["o_key", "d_key"]).reset_index(drop=True)
+    tab["o_key"] = tab["o_key"].map(m._E)
+    tab["d_key"] = tab["d_key"].map(m._E)
+    # destination walk (the p_campus part is applied at sweep time)
+    tab["dw_mean"] = 0.0
+    tab["ap"] = ""
+    for cid, ap in COMPLEX_ID_TO_AP.items():
+        sel = (tab["dest"] == cid) & (tab["kind"] == "target")
+        if sel.any():
+            tab.loc[sel, "dw_mean"] = m.bldg_mean_walk.get(ap, 0.0)
+            tab.loc[sel, "ap"] = ap
+    # which station each endpoint sits at (label augmentation + F kill)
+    tab["o_st"] = ""
+    tab["d_st"] = ""
+    csm = {cid: node for node, cids in STATION_COMPLEXES.items() for cid in cids}
+    tab.loc[tab["origin"].map(csm).notna(), "o_st"] = tab.loc[
+        tab["origin"].map(csm).notna(), "origin"].map(csm)
+    tab.loc[tab["dest"].map(csm).notna(), "d_st"] = tab.loc[
+        tab["dest"].map(csm).notna(), "dest"].map(csm)
+    # day type per cell: target archetypes carry their own; through by day class
+    tab["dt"] = np.where(tab["day_class"].eq("weekend"), "weekend", "weekday")
+    tab.loc[tab["kind"] == "target", "dt"] = np.where(
+        tab.loc[tab["kind"] == "target", "archetype"].eq("weekend"),
+        "weekend", "weekday")
+    tab["student"] = 0.0
+    return tab, m
+
+
+def load_shapes(tab: pd.DataFrame, verbose: bool = True):
+    """Deduplicate the servable cells into shapes:
+    (o_key, d_key, o_label, d_label, ap, dw_mean, o_st, d_st, dt) with the
+    per-shape rides = sum over its cells and the cell index map."""
+    cols = ["o_key", "d_key", "origin_routes", "dest_routes", "ap",
+            "dw_mean", "o_st", "d_st", "dt"]
+    tab = tab.copy()
+    tab["shape_id"] = tab.groupby(cols, sort=False).ngroup()
+    shapes = tab.groupby(cols, sort=False).agg(
+        rides=("rides", "sum")).reset_index()
+    # both groupbys above share (cols, sort=False) -> same first-appearance
+    # order, so the row position of `shapes` equals the ngroup id; make the
+    # contract explicit (run_scenarios reindexes per-shape weights by it)
+    shapes["shape_id"] = np.arange(len(shapes))
+    # cell -> shape position (for the vectorized aggregation)
+    order = tab.groupby("shape_id", sort=False)["rides"].agg(["count"])
+    shapes["n_cells"] = order["count"].to_numpy()
+    tab["shape_pos"] = tab.groupby("shape_id", sort=False).cumcount()
+    if verbose:
+        log(f"shapes: {len(shapes):,} from {len(tab):,} servable cells "
+            f"({tab.groupby('dt')['rides'].sum().to_dict()})")
+    return tab, shapes
+
+
+def load_meta() -> dict:
+    return json.load(open(SIM_META))

@@ -333,6 +333,41 @@ Directions to discuss; pick one or a few to shape the project.
 
 ---
 
+## 8.7 Phase 4 complete: the A–G run (Sessions 24–27, 2026-11-02)
+
+**Headline:** the scenario run is done end-to-end (self-test green, 0 mismatches, ~8 min full) and the data has spoken: **at the measured 120-s dwell, B (N stops at 8 St) is a net LOSS (−$2.0k/day) — the 2-min through-cost on the 218 limited N outweighs the 8 St-dest gain — while G (the stop moves to the N: B + the Wolk-kill) is positive at every grid point at the measured dwell (+$15.5k/day), D (R/W frequency ×2) is the largest unconditional win (+$99.7k/day), F (Wolk-kill alone) is dominated, and E (the shuttle, either variant) is exactly zero.** The sign of B/C flips **purely on the new stop's dwell**: 100% positive ≤50 s, 0% ≥90 s on the sem_wd grid (the all-arch figure stays 25% at ≥90 s = the dwell-invariant weekend signage channel). Latent demand (upper bound, f_new 0.5) adds ~$37M/yr to each of B/C/G and dominates their annuals.
+
+**The verdict** (canonical grid point: dwell 120 s = the measured N level, wp 2, p_campus ×1, through-scale 1, VoT $10; + = helps served riders; per day; full tables in `reports/scenarios_report.txt` + the dictionary's Phase-4 known-good section):
+
+| scenario | Δmin/day (sem_wd) | $/day (sem_wd) | $/day (weekend) | positivity across the grid (vot $10) | scenario-level (annual-avg) | ≈ $M/yr |
+|---|---|---|---|---|---|---|
+| **B** N stops at 8 St | −12,155 | −$2,026 | +$1,310 | sem 100/100/0/0 by dw (20/50/90/120 s); all-arch 25% @ ≥90 s = the weekend channel | +$71.3k/day (latent-dominated) | +$26.0 |
+| **C** N lower-local | −40,037 | −$6,673 | +$2,014 | same shape, 3× larger | +$68.6k/day | +$25.0 |
+| **D** R/W headway ×0.5 | +598,026 | +$99,671 | +$32,921 | 100% positive, all 432 rows (vot-agnostic) | +$71.9k/day (direct only) | +$26.3 |
+| **E_as / E_rs** shuttle | 0 | 0 | 0 | 0 at every point | 0 | 0 |
+| **F** Wolk-kill | −66,090 | −$11,015 | −$62,552 | 0% ≤50 s · 25–33% ≥90 s | −$24.1k/day | −$8.8 |
+| **G** stop moves to the N | +93,180 | +$15,530 | +$3,367 | sem 33/100/100/100 by dw; all-arch 25/75/100/100 | +$87.9k/day | +$32.1 |
+
+(student $/day @ canonical: B +55 · C −259 · D +1,380 · F −1,865 · G +127; corners @ vot $10: B +13,160…−14,720 min · C +64,994…−48,852 · G +120,072 · D +729,156 · F −631,407 min worst [−$105k, weekend dw 20 wp 3]; the through-scale ±20% and wp 1–3 corners move levels but never the verdict signs above.)
+
+**The four findings:**
+1. **B's dwell threshold.** The new stop's dwell is the whole ballgame: at the measured 120 s (2 min/trip on every limited N through the Union Sq stretch) the through-cost outweighs the 8 St-dest gain; keep the stop fast (≤50 s) and B is 100% grid-positive (sem_wd 100/100/0/0 across the dwell sweep). The lever to press is "N stops at 8 St **and dwells fast**" — not just "N stops at 8 St".
+2. **G is the clean "move the stop" package** (the owner's Q2 reconfiguration lever): B + the Wolk-kill. The 2 min saved per R/W through 8 St exceeds B's through-cost → 100% grid-positive at the measured 120-s dwell (sem 33/100/100/100 across the dwell sweep) and the biggest annual (+$32.1M incl. latent). Session-26's "the Q sliver survives F" story is **retracted** — under the label filter (the rider-knowledge structure) F kills ALL labeled 8 St-dest service; G's win comes from the through-savings + the 8 St N, not the Q sliver.
+3. **E is exactly zero** — even the 5-min all-season re-serviced shuttle never beats the 14th&Irving→door walk for 8 St-dest campus riders (the swap only fires when shuttle < wp×door-walk) → the session-11 verdict stands on the full grid: the shuttle is not the answer; the 8 St gap is a subway problem.
+4. **F is dominated** — negative at ~100% of the grid (worst corner −$105k/day; 8 St-dest student stream −$1,865/day) — removing a stop that the 8 St label promises costs more than it saves.
+
+**Also in the run:** the 8am lever (N 7.08 → **4.26** under B/C/G · R 3.92 → 1.96 and W 4.93 → 2.47 under D · Q 9.08 untouched · shuttle 10.00 as-is / 2.50 re-serviced) · the owner's commute (A 23.5 → D 21.6 / F 41.2 / B,C,G 23.5; MC08h p50 53.7 → 36.9 under D) · the **weekend signage-revelation** (100% of the rep-day weekend N already stops at 8 St → B/C weekend = riders learning it from the label, +$1,310/day B, reported with that caveat) · the **coverage limit** (23.7%/25.6% of rides structurally unserved in every scenario — the Herald/Penn name conflation; cancels in deltas; C recovers 50 shapes) · latent = an **upper bound** (f_new 0.5; the benefit is linear in f_new and the pre-fix build triple-counted the sweep — bug #13, fixed; the "annual $" for B/C/G is latent-dominated and should be read at the upper-bound tier).
+
+**Engineering:** 12 bugs flushed across the first runs of the never-run pipeline — 8 first-run (Sessions 25–26) + #9 the quick-run meta crash + #10–12 display (showcase label-orientation, stale headline header, min-corner selection) + #13 the f_new latent double-count — **all in `run_scenarios.py` (1,012 lines) / `scenarios.py` (752 lines)**; **choice.py + corridor.py byte-identical** to the session-23 build; the self-test (base anchors + scenario-vs-hooked option equivalence) is the fidelity gate and has been green since (ok=True, 0 mismatches). Full run 425–489 s — iterating is cheap; the dictionary's simulation-gotchas section records the label filter, the dual key, the dead rule, the headway-override contract, and the grid-corner/latent traps.
+
+**Next (in order):**
+1. **Owner message** — the lever table, the commute numbers, the dwell-threshold story, the coverage caveat, the latent upper-bound framing, and the stone-wall question: does the dwell-threshold change which lever you'd press (a slow-dwell N-stop at 8 St flips B from loss to win; or G as the clean "move the stop" package — or D as the no-capital fallback)? Plus the two open owner facts: the actual Brooklyn complex (v1 default = 49 St) and which line they board.
+2. **Phase-6 CBA inputs** — VoT by population; a proper capture model for the latent (logit; today's is the f_new upper bound); the in-year 2026 re-issue check on the scenario year; a pilot-design memo for NYU/MTA (the G package at a fast dwell, with D as the no-capital fallback).
+
+*Learning thread (Sessions 24–27):* never-run-code bugs surfacing only at first execution (the quick-run smoke as the flush); a **byte-identity contract** (choice.py frozen; the self-test as the fidelity gate with a normalization for a dead rule) instead of patching a working engine; label-vs-service **as a rider-knowledge model** (the entrance label is the information structure — the single most surprising finding of the run); a weekend pattern that turns an intervention into a **signaling** effect; and the aggregation trap (a share swept as if it were a partition → silent 3× double-count — `groupby` keys must be checked against the semantics of every swept dimension).
+
+---
+
 ## 9. References / Links
 
 - Josh Wolk — "Stop the Stop": **stopthestop.com** · his X post (Oct 1 2026) · Curbed: "Meet the Guy Who Wants to Close the Third Avenue L Station"
