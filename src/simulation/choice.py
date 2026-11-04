@@ -422,8 +422,17 @@ class ChoiceModel:
         out = vals[j].copy()
         if wait_at is not None:
             hkey = self._E(wait_at)
-            h = self.hooks.headway_override(rt, hkey, d) if self.hooks is not None \
-                else self._head.get((rt, d), {}).get(hkey)
+            # measured headway by default; a scenario override replaces it
+            # only where it exists. 2026-11-03 (bug #14): the v1 form
+            # (`override if hooks else measured`) sent a hooks model with an
+            # UNOVERRIDDEN key straight to the 60-min fallback below - every
+            # silver MC wait was inflated by ~30 min (analytic unaffected;
+            # the analytic headway() method already had the right fallback)
+            h = self._head.get((rt, d), {}).get(hkey)
+            if self.hooks is not None:
+                ov = self.hooks.headway_override(rt, hkey, d)
+                if ov is not None and len(ov):
+                    h = ov
             if h is None or not len(h):
                 h = np.array([60.0])
             if self.hooks is not None:

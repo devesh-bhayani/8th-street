@@ -121,18 +121,37 @@ LATENT = {  # scenario: (boardings[hour], alightings[hour])
 LATENT_TOTALS = {s: (sum(b for b, a in t.values()), sum(a for b, a in t.values()))
                  for s, t in LATENT.items()}
 
-# owner's daily commute (Silver Center door; building verified) — v1 default
-# origin complex: 49 St (N,R,W), Coney Island branch. REPLACE when the
-# owner names their complex (open question from session 12).
+# owner's daily commute (Silver Center door; building verified).
+# 2026-11-03 (session 29): the v1 49 St / "Coney Island" placeholder was
+# WRONG. The owner lives at 18th Ave & 72nd St, New Utrecht/Bay Ridge
+# (ZIP 11204); BOTH candidate origin stations are real, resolvable GTFS
+# stops already in the 470-stop universe and the built corridor world
+# (the session-28 handoff's "synthetic origin" premise was a name-vs-ID
+# lookup error — it searched station NAMES in an ID-keyed file):
+#   D 71 St = GTFS B17 (6919 New Utrecht Ave) = complex 64, label "D"
+#   N 18 Av = GTFS N05 (18th Ave & 64th St)   = complex 74, label "N"
+# The owner rides the D daily because the N does not stop at 8 St-NYU.
+# Connector walk home -> station (4.5 mph x 1.3 street-grid factor, the
+# session-23 walk convention): D 71 St = 6.8 min, N 18 Av = 7.9 min.
+# Modelled as two branches; reported personal = the better branch per
+# scenario; anchor_branch = the owner's stated "today" ride.
 SILVER = {
-    "origin_complex": "10",        # 49 St (N,R,W) — v1 default, Coney Island branch (session-14
-                                    # draft had 36 = Bay Ridge Av — wrong complex)
-    "origin_name": "49 St (N,R,W)",
+    "home": "18th Ave & 72nd St, New Utrecht/Bay Ridge, Brooklyn (ZIP 11204)",
+    "branches": [
+        {"origin_complex": "64", "origin_name": "71 St", "routes": ["D"],
+         "o_walk": 6.8, "label": "D 71 St"},
+        {"origin_complex": "74", "origin_name": "18 Av", "routes": ["N"],
+         "o_walk": 7.9, "label": "N 18 Av"},
+    ],
     "dest": "campus",              # Silver Center door (walk-matrix 'campus' point)
     "hours": [8, 18],              # owner rides daily; AM+PM commute
     "riders": 1,
-    "note": "single-rider case study stream; Brooklyn-side connector time is "
-            "scenario-invariant and cancels in the delta",
+    "anchor_branch": "D 71 St",
+    "note": "single-rider case study stream; per-branch door-stream = best "
+            "option from that branch (lw.options: o_walk = measured "
+            "connector, d_walk = RAW alight walk x wp = the canonical 2x "
+            "rule - the v1 stream passed wp*ow AND wp, a wp^2 "
+            "double-count); reported personal = min across branches",
 }
 
 ROUTE_RE = re.compile(r"\(([^()]+)\)")

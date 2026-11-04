@@ -368,6 +368,38 @@ Directions to discuss; pick one or a few to shape the project.
 
 ---
 
+## 8.8 Session 29: the owner's REAL origin + the MC contract fix (2026-11-03/04)
+
+**Headline:** the silver stream now models the owner's **actual** commute — home **18th Ave & 72nd St, New Utrecht/Bay Ridge** (ZIP 11204; the v1 49 St/'Coney Island' placeholder was a name-vs-ID lookup error and is RETIRED) — as **two origin branches** (D @ 71 St, complex 64/GTFS B17, connector 6.8 min + N @ 18 Av, complex 74/GTFS N05, connector 7.9 min; both real stops in the 470 universe), door-to-door = connector + transit + final walk to the Silver Center door (2x rule; the v1 wp² walk double-count fixed), BEST = min across branches, 'today' = the D branch the owner actually rides. **Every canonical system result is unchanged** (B −12,155/−$2,026 sem_wd · C −40,037 · G +93,180 · D +598,026/+$99,671 · E 0 · F −66,090; latent/levers/showcase identical; self-tests ok=True, anchors_ok=True, 0 mismatches, no warnings) — the session touched exactly the personal stream + the MC path, nowhere else.
+
+**Done:**
+1. ✅ **Origin confirmed & implemented** (owner-approved): `riders.py` SILVER spec = the two-branch New Utrecht origin (the session-28 correction stands — the "synthetic origin" premise was a name-vs-ID lookup error; `resolve("64","71 St")→("C","64")`, `resolve("74","18 Av")→("C","74")`); demand unchanged (982,968 cells) — only the stream shape changed.
+2. ✅ **Five diagnostic corridor builds** (~5 min each) nailed the mechanism: dir0 = NORTHBOUND (the owner's direction; the anchors are correct-direction); the 4 local-sliver N dir-0 trips (106–109) = **late-night local runs (22:13–23:59)**, 3 of 4 with round-trip sequences; the new-stop 18Av→8st running borrow = **42.29 min** = the mean over those 4 night-local samples (their 18Av→canal span 38.5 vs the daytime limited pool 30.1 → the "limited counterfactual == local" assumption breaks by ~10 min; the true local canal→8st hop is 2.54 min, n=4 — session 28's "12.2 min" was a mislabeled run-time GAP). See dictionary gotcha #9.
+3. ✅ **choice.py bug #14** (the one freeze-break; corridor.py stays frozen): the v1 `_segment_draws` wait form (`override if hooks else measured`) sent any hooked model with an UNOVERRIDDEN key straight to the 60-min uniform fallback → every silver MC wait inflated ~30 min (row A MC p50 119.3 vs analytic 65.9; zero-walk median 49.0 is the sane baseline). Fixed: measured sample first, override replaces only where present, fallback only for truly-unsampled keys. Analytic paths were never affected (the analytic `headway()` already had the right fallback).
+4. ✅ **MC-describes-analytic-best** (`run_scenarios.py`): the silver MC block now feeds the LAYER's analytic-best option directly into `mref.mc_cost` instead of re-deriving via `mref.choose` — choice.py's same-route-transfer skip is dead code (gotcha #4), so the hooked model also offers **phantom same-route transfers** (N→N@canal under B, 4.5 min cheaper than the layer best) whose 2nd leg (the 4-trip night sliver) has zero 8am/5pm samples → MC None → **row B silently lost its MC line in run 6**; run 7 restores it (≈ row A).
+5. ✅ **Anchors + self-test**: 49 St silver anchors (17.88/25.49) reproduced, then retired; new per-branch anchors **silverD_w4 53.21** (8st/14st UNSERVED for the D — the w4 node base stops exclude the 8/6 Av W4 platform stops, dictionary gotcha #7) · **silverN_8st 50.14** (xfer N→R@canal) · **silverN_14st 55.35** (direct); per-branch None-assertions + per-branch showcase cells.
+6. ✅ **Docs** (dictionary: choice-smoke rewrite, owner-commute bullet, gotchas #7–9, bug #14; this section) + **run 7** full verification (~395 s): self-tests ok=True/anchors_ok=True/0 mismatches; row B's MC restored; all other rows + the canonical results identical.
+
+**The owner's commute (run 7, 120 s dwell, wp 2, weekday 8am; door-to-door incl. connectors):**
+
+| scen | D 71 St | N 18 Av | BEST | MC 8am (p50/p90) |
+|---|---|---|---|---|
+| A | 66.8 (w4 direct) | 65.9 (8st, xfer N→R@canal) | **N 65.9** | 64.8 / 70.8 |
+| B | 66.8 | 65.9 (xfer; direct 68.0) | **N 65.9** | ≈64.8 / 70.8 (restored by #4) |
+| C | 66.8 | 68.0 (direct) | **D 66.8** | 68.3 / 73.5 |
+| D | 66.8 | 64.0 (xfer) | **N 64.0** | 63.0 / 67.6 |
+| E_as / E_rs | = A | = A | **N 65.9** | 64.8 / 70.8 |
+| F | 66.8 | 71.1 (14st direct) | **D 66.8** | 68.3 / 73.5 |
+| G | 66.8 | 68.0 (direct) | **D 66.8** | 68.3 / 73.5 |
+
+**Caveats (locked for the report):** 1) C/G's "D is your best" and B's "transfer beats direct by 2 min" rest on the **n=4 late-night local pool** (gotcha #9) — under a daytime-pattern counterfactual (≈34.6 borrow) the direct N ≈ 60.4 and wins everything; present the canonical numbers WITH the sensitivity. 2) C's 18Av→canal +3.9 min is a round-trip-sequence artifact in `_span_newstops` (3 of 4 local trips) — documented, not code-fixed (the canonical A–G stand). 3) The D branch cannot express a W4→W/R transfer in any scenario (node base-stop pruning — gotcha #7); the owner walks from W 4 St, so it doesn't change his story. 4) choice.py is no longer byte-identical to the session-23 build (documented bug #14; the self-test is the contract gate).
+
+**Next (in order):** 1) **Owner validation** — the model says even TODAY the N (18 Av → transfer R @ Canal, 65.9) is ~1 min faster than the D the owner actually rides (66.8), and D (R/W frequency ×2) widens that to ~3 min: does that match lived experience (do you ever actually take the N)? If not, that's a decision-friction signal the model doesn't capture (habit/comfort/fare) — the C/G story should then be locked to "you'd keep riding the D". 2) **The one data point that could flip the story**: daytime-pattern samples of a true local 18Av→8st run (the 2026 re-plan year, or the W as a local proxy) would replace the n=4 night pool in the counterfactual. 3) **Phase-6 CBA inputs** (carried from §8.7): VoT by population; a logit capture model for the latent (today's f_new is an upper bound); the in-year 2026 re-issue check; the pilot-design memo for NYU/MTA (G package at a fast dwell, D as the no-capital fallback).
+
+*Learning thread (Session 29):* five fast diagnostic builds as instruments (each ~95 s — the mechanism was nailed without touching the canonical engine); the small-sample trap (an n=4 pool masquerading as a running-time model, and a run-time GAP mislabeled as a hop by a diagnostic); dead code resurfacing through the MC path (a never-firing skip rule becomes a phantom option that silently eats a whole report row); and the discipline of **documenting, not fixing** (the canonical numbers stand; the sensitivity goes in the report, the gotcha in the dictionary — the engine is not touched for a number you've already flagged as n=4).
+
+---
+
 ## 9. References / Links
 
 - Josh Wolk — "Stop the Stop": **stopthestop.com** · his X post (Oct 1 2026) · Curbed: "Meet the Guy Who Wants to Close the Third Avenue L Station"

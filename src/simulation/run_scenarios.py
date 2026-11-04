@@ -76,10 +76,14 @@ ALIGHT_LABEL = {  # entrance labels (stops.txt) at the alight stations
     "14st": ["L", "N", "Q", "R", "W", "4", "5", "6"],
     "w4": ["B", "D", "F", "M", "W", "4", "5", "6"],
 }
-KNOWN_ANCHORS = {  # session-23 known-good (choice.py __main__), weekday
+KNOWN_ANCHORS = {  # known-good anchors (weekday, 8am, o_walk 0, d_walk raw)
     "14st_8st": 10.72,   # 8am direct R (wait 3.90 + ride 0.67 + dwalk 3.08)
-    "silver_8st": 17.88,
-    "silver_14st": 25.49,
+    # session-29 owner-branch anchors from the REAL New Utrecht origin (the
+    # v1 49 St placeholder was retired - riders.py SILVER note): per branch
+    # x alight, m.choose, 8am, d_walk = raw alight walk (x2 by wp 2):
+    "silverD_w4": 53.21,    # D 71 St direct; 8st/14st are UNSERVED for the D
+    "silverN_8st": 50.14,   # N 18 Av -> 8 St via xfer N->R@canal
+    "silverN_14st": 55.35,  # N 18 Av direct
     "hw_N_dir0": 14.17, "hw_R_dir0": 7.90, "hw_R_dir1": 7.80,
     "hw_W_dir0": 9.90, "hw_W_dir1": 9.83,
 }
@@ -346,7 +350,7 @@ def eightst_fallback(layer, sview, scen, wp, pm, dw_mean, p_base, tab,
 # --------------------------------------------------------------------------- #
 # self-tests                                                                    #
 # --------------------------------------------------------------------------- #
-def run_selftests(corridor, layers, shapes_all):
+def run_selftests(corridor, layers, shapes_all, meta):
     res = {}
     lw = layers["weekday"]
     m = lw.base
@@ -357,12 +361,17 @@ def run_selftests(corridor, layers, shapes_all):
                   ["L", "N", "Q", "R", "W", "4", "5", "6"], ["R", "W"],
                   8, 0.0, dw16)
     a["14st_8st"] = (ch[1], f"{ch[0][0]} {ch[0][1]}") if ch else (None, None)
-    ck = m.resolve("10", "49 St (N,R,W)")
-    for name, ap in (("silver_8st", "8st"), ("silver_14st", "14st"),
-                     ("silver_w4", "w4")):
-        ch = m.choose(ck, ("N", ap), ["N", "R", "W"], ["N", "R", "W"],
-                      8, 0.0, m.alight_walk(ap))
-        a[name] = (ch[1], f"{ch[0][0]} {ch[0][1]}") if ch else (None, None)
+    # (a2) session-29 owner-branch anchors: the real New Utrecht origin
+    # (two branches from the SILVER spec in the demand meta). o_walk stays
+    # 0 here - the connector is a rider-side constant the stream adds, not
+    # part of the choice-model anchor; d_walk = raw alight walk (x2 by wp 2)
+    for br in meta["silver"]["branches"]:
+        ck = m.resolve(br["origin_complex"], br["origin_name"])
+        for ap in ALIGHTS:
+            ch = m.choose(ck, ("N", ap), list(br["routes"]),
+                          ALIGHT_LABEL[ap], 8, 0.0, m.alight_walk(ap))
+            a[f"silver{br['label'][0]}_{ap}"] = (
+                (ch[1], f"{ch[0][0]} {ch[0][1]}") if ch else (None, None))
     for rt, d in (("N", 0), ("R", 0), ("R", 1), ("W", 0), ("W", 1)):
         h = m._head.get((rt, d), {}).get(m._E(("N", "8st")))
         a[f"hw_{rt}_dir{d}"] = (float(np.mean(h)), None) \
@@ -373,7 +382,14 @@ def run_selftests(corridor, layers, shapes_all):
     for k, v in a.items():
         if k in KNOWN_ANCHORS:
             ok &= v[0] is not None and abs(v[0] - KNOWN_ANCHORS[k]) < 0.05
-    ok &= a["silver_w4"][0] is None  # w4 must be unserved
+    # the D branch alights ONLY at w4: the w4 node base stops [A32, D20]
+    # exclude the 8/6 Av lines' W4/Union-Sq platform stops, so a D->W/R
+    # transfer at W 4 St is inexpressible (dictionary gotcha #7); the N
+    # branch likewise cannot reach w4 (N never calls it)
+    ok &= a["silverD_w4"][0] is not None
+    ok &= a["silverD_8st"][0] is None
+    ok &= a["silverD_14st"][0] is None
+    ok &= a["silverN_w4"][0] is None
     res["anchors_ok"] = bool(ok)
     # (b) scenario vs real hooked model. Every REAL option must be present in
     # the scenario layer with matching cost/wait/ride; scenario extras must
@@ -381,7 +397,8 @@ def run_selftests(corridor, layers, shapes_all):
     # proxy creates, e.g. dir-1 8st endpoints under B/C/G — the real hooked
     # model literally cannot express those: Hooks adjust/kill existing
     # segments only).
-    showcase = [(("N", "14st"), ("N", "8st")), (("C", "10"), ("N", "8st"))]
+    showcase = [(("N", "14st"), ("N", "8st")), (("C", "64"), ("N", "8st")),
+                (("C", "74"), ("N", "8st"))]  # owner origin branches
     through = shapes_all[(shapes_all["dt"] == "weekday")
                          & (shapes_all["d_st"] == "")
                          & (shapes_all["o_st"] == "")].head(1)
@@ -401,6 +418,8 @@ def run_selftests(corridor, layers, shapes_all):
             for okey, dkey in showcase:
                 o_set = ["L", "N", "Q", "R", "W", "4", "5", "6"]
                 d_set = ["R", "W"]
+                if okey in (("C", "64"), ("C", "74")):  # owner branch origins
+                    o_set = ["D"] if okey == ("C", "64") else ["N"]
                 if aug:
                     # aug holds ENCODED keys; the showcase endpoints are
                     # logical tuples, so compare encoded forms (idempotent)
@@ -513,7 +532,11 @@ def write_report(path, meta_out, res, lever, showcase_cells, silver_rows,
         for s, v in rows.items():
             w(f"    {s:6s} {v}")
     w("")
-    w("SILVER DOOR STREAM (owner commute, 1 rider/day, weekday, wp 2; best alight)")
+    w("SILVER DOOR STREAM (owner commute, 1 rider/day, weekday, wp 2; home =")
+    w("18th Ave & 72nd St, New Utrecht/Bay Ridge; two origin branches, each")
+    w("with its measured connector walk; door-to-door = connector + transit +")
+    w("final walk to the Silver Center door, 2x walk rule; BEST = min across")
+    w("branches; 'today' = the anchor branch the owner actually rides)")
     for r in silver_rows:
         w("  " + "   ".join(str(x) for x in r))
     w("")
@@ -586,7 +609,7 @@ def main():
     # ------------------------------------------------------ self-tests
     # (run BEFORE the long passes: the fidelity gate must fail fast)
     t1 = time.time()
-    selftest = run_selftests(corridor, layers, shapes_all)
+    selftest = run_selftests(corridor, layers, shapes_all, meta)
     log(f"self-tests in {time.time() - t1:.1f}s: ok={selftest['ok']} "
         f"anchors_ok={selftest['anchors_ok']} "
         f"mismatches={selftest['equivalence_mismatches']} "
@@ -810,11 +833,14 @@ def main():
     log("8am lever table done")
 
     # -------------------------------------------------------- showcase
+    silver = meta["silver"]
     showcase_cells = {}
     for name, okey, dkey in (("14st->8st (8am cell)", ("N", "14st"),
                              ("N", "8st")),
                             ("8st->14st", ("N", "8st"), ("N", "14st")),
-                            ("silver 49st->8st (8am cell)", ("C", "10"),
+                            ("silver D 71st->8st (8am cell)", ("C", "64"),
+                             ("N", "8st")),
+                            ("silver N 18av->8st (8am cell)", ("C", "74"),
                              ("N", "8st"))):
         rows = {}
         for scen in S.SCENARIO_ORDER:
@@ -828,8 +854,11 @@ def main():
             # 14st DEST label under G and mis-reported the cell UNSERVED
             # (the engine itself was unaffected - the welfare grid uses the
             # per-row demand labels, not these hardcoded showcase labels).
-            if okey == ("C", "10"):
-                o_set, d_set = ["N", "R", "W"], ["N", "R", "W"]
+            owner_br = next((b for b in silver["branches"]
+                             if b["origin_complex"] == okey[1]), None) \
+                if okey[0] == "C" else None
+            if owner_br is not None:
+                o_set, d_set = list(owner_br["routes"]), list(ALIGHT_LABEL["8st"])
             elif dkey == ("N", "8st"):
                 o_set, d_set = ["L", "N", "Q", "R", "W", "4", "5", "6"], ["R", "W"]
             else:
@@ -843,10 +872,10 @@ def main():
                     o_set = list(set(o_set) | {"N"})
                 if E(dkey) in aug:
                     d_set = list(set(d_set) | {"N"})
-            dwalk = (layers["weekday"].base.dest_walk("16")
-                     if dkey == ("N", "8st") and okey != ("C", "10")
-                     else layers["weekday"].base.alight_walk("8st")
-                     if okey == ("C", "10") else 0.0)
+            dwalk = (layers["weekday"].base.alight_walk("8st")
+                     if owner_br is not None
+                     else layers["weekday"].base.dest_walk("16")
+                     if dkey == ("N", "8st") else 0.0)
             opts = layers["weekday"].options(okey, dkey, scen, o_set, d_set,
                                              0.0, dwalk, 2.0, stab)
             if opts:
@@ -861,49 +890,104 @@ def main():
         showcase_cells[name] = rows
     log("showcase cells done")
 
-    # -------------------------------------------------------- silver MC
+    # -------------------------------------------------------- silver stream
+    # Owner's real commute (session 29): two branches from 18th Ave &
+    # 72nd St, New Utrecht - D @ 71 St (complex 64) + N @ 18 Av (complex
+    # 74). Per branch: lw.options with o_walk = the measured connector
+    # (6.8 / 7.9 min, scenario-invariant) and d_walk = the RAW alight walk
+    # (x wp = the canonical 2x rule; the v1 stream passed wp*ow AND wp -
+    # a wp^2 double-count). Analytic best per branch; the reported
+    # personal number = the better branch. MC = the real hooked model on
+    # that best option, hour-filtered; for the owner cell the analytic
+    # best is a measured segment in every scenario (the base reach carries
+    # the 4 local sliver trips for the N 18av->8st leg), so the MC
+    # realizes it - a tag would mark any divergence.
     lw = layers["weekday"]
-    silver = meta["silver"]
-    ckey = lw.base.resolve(silver["origin_complex"], silver["origin_name"])
-    campus_i = WALK_APS.index("campus")
-    walk = corridor.walk_matrix
     silver_rows = []
     for scen in S.SCENARIO_ORDER:
         wp = wp_c
         dw = DULL_DEFAULT if uses_dwell(scen) else None
         stab = tables[("weekday", scen, dw)]
-        costs = {}
-        for ap in ALIGHTS:
-            akey = lw.base._E(("N", ap))
-            ow = lw.base.alight_walk(ap)
-            d_set = list(ALIGHT_LABEL[ap])
-            if (scen in ("B", "C", "G")) and ap == "8st" and "N" not in d_set:
-                d_set.append("N")
-            opts = lw.options(ckey, akey, scen, ["N", "R", "W"], d_set,
-                              0.0, wp * ow, wp, stab)
-            if opts:
-                costs[ap] = min(o["cost"] for o in opts)
-        if not costs:
-            silver_rows.append([scen, "UNSERVED all alights"])
-            continue
-        bap = min(costs, key=costs.get)
-        row = [f"{scen:5s} best-alight={bap:5s} analytic={costs[bap]:6.1f}"]
-        mref = ChoiceModel(corridor, lw.hooks(scen, dw if dw is not None
-                                              else 120.0),
-                           day_type="weekday", verbose=False)
-        akey = lw.base._E(("N", bap))
-        d_set = list(ALIGHT_LABEL[bap])
-        if (scen in ("B", "C", "G")) and bap == "8st" and "N" not in d_set:
-            d_set.append("N")
-        ow = lw.base.alight_walk(bap)
-        for hour in silver["hours"]:
-            ch = mref.choose(ckey, akey, ["N", "R", "W"], d_set, hour,
-                             0.0, wp * ow)
-            if ch:
-                mc = mref.mc_cost(ch, ckey, akey, hour, 0.0, wp * ow)
+        per_branch, bits = {}, []
+        for br in silver["branches"]:
+            ckey = lw.base.resolve(br["origin_complex"], br["origin_name"])
+            costs = {}
+            for ap in ALIGHTS:
+                akey = lw.base._E(("N", ap))
+                ow = lw.base.alight_walk(ap)
+                d_set = list(ALIGHT_LABEL[ap])
+                if (scen in ("B", "C", "G")) and ap == "8st" \
+                        and "N" not in d_set:
+                    d_set.append("N")
+                opts = lw.options(ckey, akey, scen, list(br["routes"]),
+                                  d_set, br["o_walk"], ow, wp, stab)
+                if opts:
+                    b = min(opts, key=lambda o: o["cost"])
+                    costs[ap] = (b["cost"], b)
+            per_branch[br["label"]] = (ckey, costs)
+            if not costs:
+                bits.append(f"{br['label']}: UNSERVED")
+                continue
+            bap = min(costs, key=lambda k: costs[k][0])
+            cost, op = costs[bap]
+            kind = "direct" if op["kind"] == 0 else \
+                f"xfer {op['r1']}->{op['r2']}@{op['node']}"
+            bits.append(f"{br['label']}: {bap} {cost:.1f} ({kind})")
+        best_lab = None
+        for br in silver["branches"]:
+            ckey, costs = per_branch[br["label"]]
+            if not costs:
+                continue
+            bap = min(costs, key=lambda k: costs[k][0])
+            if best_lab is None or costs[bap][0] < \
+                    per_branch[best_lab][1][
+                        min(per_branch[best_lab][1],
+                            key=lambda k: per_branch[best_lab][1][k][0])][0]:
+                best_lab = br["label"]
+        row = [f"{scen:5s} " + "   ".join(bits)]
+        if best_lab:
+            br = next(b for b in silver["branches"] if b["label"] == best_lab)
+            ckey, costs = per_branch[best_lab]
+            bap = min(costs, key=lambda k: costs[k][0])
+            best_cost, best_op = costs[bap]
+            tail = ""
+            anchor = silver.get("anchor_branch")
+            if anchor in per_branch and per_branch[anchor][1] \
+                    and best_lab != anchor:
+                acost = per_branch[anchor][1]
+                aap = min(acost, key=lambda k: acost[k][0])
+                tail = f"   today({anchor}): {acost[aap][0]:.1f}"
+            row.append(f"BEST {best_lab} -> {bap} {best_cost:.1f} min"
+                       f"{tail}")
+            ow = lw.base.alight_walk(bap)
+            mref = ChoiceModel(corridor, lw.hooks(scen, dw if dw is not None
+                                                  else DULL_DEFAULT),
+                               day_type="weekday", verbose=False)
+            akey = lw.base._E(("N", bap))
+            # MC the LAYER's analytic best option directly (mc_cost takes the
+            # option identity; no choose re-derivation). 2026-11-03: the v1
+            # stream re-chose the best via the hooked model, but choice.py's
+            # same-route-transfer skip is dead code (its op[0][1] indexes a
+            # CHARACTER of the "direct"/"transfer" string), so the hooked
+            # model also offers phantom same-route transfers (N->N@canal
+            # under B: 4.5 min cheaper than the layer's best) whose second
+            # leg - the N canal->8st sliver, a 4-trip night pool - has no
+            # 8am/5pm samples, so the MC came out None and the row silently
+            # lost its MC pass. The analytic best is the scenario number, so
+            # the MC should describe it.
+            op = (("direct" if best_op["kind"] == 0 else "transfer"),
+                  best_op["r1"], best_op["r2"], best_op["node"],
+                  best_op["dir"])
+            mc_bits = []
+            for hour in silver["hours"]:
+                mc = mref.mc_cost((op, 0.0, 0.0, 0.0, 0.0), ckey, akey,
+                                  hour, br["o_walk"], ow)
                 if mc is not None:
-                    row.append(f"MC{hour:02d}h p50={np.median(mc):5.1f}"
-                               f" p90={np.percentile(mc, 90):5.1f}")
+                    mc_bits.append(
+                        f"MC{hour:02d}h p50={np.median(mc):5.1f}"
+                        f" p90={np.percentile(mc, 90):5.1f}")
+            if mc_bits:
+                row.append("   ".join(mc_bits))
         silver_rows.append(row)
     log("silver stream done")
 
@@ -993,6 +1077,7 @@ def main():
         | {"re_serviced": dict(e_wait_min=2.5, ride_min=5.0,
                                all_season=True)},
         known_anchors={k: v for k, v in KNOWN_ANCHORS.items()},
+        silver_spec=meta["silver"],
         key_stats=key_stats,
         caveats=caveats,
         runtime_s=time.time() - t0,
