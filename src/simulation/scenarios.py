@@ -245,10 +245,16 @@ class ScenarioLayer:
     corridor world. Tables are precomputed per (scenario, dwell) so the
     per-shape option pass is pure dict lookups."""
 
-    def __init__(self, corridor: Corridor, day_type: str, verbose: bool = True):
+    def __init__(self, corridor: Corridor, day_type: str, verbose: bool = True,
+                 n8src: str = "ctf"):
         self.c = corridor
         self.dt = day_type
         self.v = verbose
+        # session 33: the 8st/prince night-bias rebaseline source —
+        # 'ctf' (canonical all-day local counterfactual), 'weekend' (the
+        # measured all-day weekend N local, sensitivity) or 'raw' (no
+        # rebaseline, pre-session-33 behavior)
+        self.n8src = n8src
         self.base = ChoiceModel(corridor, None, day_type=day_type, verbose=False)
         self._E = self.base._E
         self._tables = {}
@@ -275,13 +281,21 @@ class ScenarioLayer:
                                    if h is not None and len(h) else None)
         # per-line per-direction planned-dwell medians (seconds)
         self.dwell_line = self._load_dwell_lines()
-        # measured N segment split (limited vs local) per dir
-        self.n_seg = {d: self._build_n_segments(d) for d in (0, 1)}
+        self.n8_rebaseline = {}
+        # measured N segment split (limited vs local) per dir, then the
+        # session-33 night-bias rebaseline on the 8st/prince-endpoint
+        # sliver pools (a no-op for 'raw'; dormant on the weekend layer
+        # and on dir-1 — see _rebaseline_night_bias)
+        self.n_seg = {d: self._rebaseline_night_bias(self._build_n_segments(d), d)
+                      for d in (0, 1)}
         if self.v:
             for d in (0, 1):
                 n = sum(s["n_l"] + s["n_loc"] for s in self.n_seg[d].values())
                 log(f"  N {self.dt} dir{d}: {len(self.n_seg[d])} segments, "
                     f"{n} sample-trip-endpoints")
+                if d in self.n8_rebaseline:
+                    log(f"    8st/prince night-bias rebaseline ({self.n8src}): "
+                        f"{len(self.n8_rebaseline[d])} segments replaced")
 
     def _load_dwell_lines(self) -> dict:
         try:
@@ -343,6 +357,214 @@ class ScenarioLayer:
                     m_base=float(vals.mean()),
                     f_l=(n_l / len(vals) if len(vals) else 0.0))
         return out
+
+    # --------------------------------------- session 33: 8st re-baseline
+    def _span_keymat(self, day: str, rt: str, d: int, fr: str, to: str,
+                     only=None) -> tuple | None:
+        """(n, mean running fr->to, min) for route rt (dir d) of the `day`
+        service world over the trips that call fr before to — the _seg_mean
+        equivalent, parameterized by route + day (session-33 ctf source;
+        the N weekday keymat is what _seg_mean is hardwired to)."""
+        km = self.c._keymat(day, rt, d)
+        n, kmax = km["n"], km["kmax"]
+        if n == 0:
+            return None
+        enc, idx = km["enc"], np.arange(kmax)
+        pf, pt = enc == fr, enc == to
+        posf = np.where(pf, idx[None, :], kmax).min(axis=1).astype(float)
+        post = np.where(pt, idx[None, :], kmax).min(axis=1).astype(float)
+        posf[~pf.any(axis=1)] = np.nan
+        post[~pt.any(axis=1)] = np.nan
+        ok = np.isfinite(posf) & np.isfinite(post) & (posf < post)
+        if only is not None:
+            ok &= only
+        if not ok.any():
+            return None
+        ii = np.arange(n)[ok]
+        vals = (km["arr"][ii, post[ok].astype(int)]
+                - km["dep"][ii, posf[ok].astype(int)])
+        vals = vals[np.isfinite(vals) & (vals > -5)]
+        return (int(len(vals)), float(vals.mean())) if len(vals) else None
+
+    def _canal_dwell(self, d: int) -> float:
+        """Median published dwell (min) of the N at its canal call, dir d —
+        the composite's stop term. Session-34 units fix: the keymat dep/arr
+        are MINUTES-of-day, and the session-32 probe's /60 printed HOURS
+        that were misread as a ~0-min pass-through (the 'N dwells 0.03 min
+        at canal' fact was 0.03 h = ~2 min). The planning file in fact
+        quantizes the N's canal call to a full 1-2 min dwell (d0: 102 of
+        106 limited at exactly 2.0; the 4 locals at 1.0/1.0/1.0/2.0) — the
+        measured per-line N level. The counterfactual is a LOCAL N (its
+        canal call is a full local stop), so the LOCAL population's median
+        is the correct term (dir0: 1.0 min); with no local samples (dir-1
+        has none) it falls back to the all-trip median."""
+        km = self.c._keymat(self.dt, "N", d)
+        if km["n"] == 0:
+            return 0.0
+        enc, idx, kmax = km["enc"], np.arange(km["kmax"]), km["kmax"]
+        pc = enc == self._E(("N", "canal"))
+        pos = np.where(pc, idx[None, :], kmax).min(axis=1).astype(float)
+        has = pc.any(axis=1)
+        if not has.any():
+            return 0.0
+        ii = np.arange(km["n"])[has]
+        vals = km["dep"][ii, pos[has].astype(int)] - km["arr"][ii, pos[has].astype(int)]
+        vals = vals[np.isfinite(vals) & (vals >= 0)]
+        is_loc = (enc == self._E(("N", "8st"))).any(axis=1)
+        vloc = vals[is_loc[ii]]
+        if len(vloc):
+            return float(np.median(vloc))
+        return float(np.median(vals)) if len(vals) else 0.0
+
+    def _ctf_source(self, fr: str, to: str, d: int) -> tuple | None:
+        """(ctf_min, source_label): the all-day running of the block in
+        travel order fr->to, from the service that actually serves it all
+        day. n8src='ctf': the R first (100% local lower-Manhattan, 117-119
+        trips/dir, calls 8st/prince all day) with the W as fallback
+        (whitehall<->C:1; the R ends at C:475 168 St) — the n>=30 gate
+        keeps the W's 1-3 night Brooklyn trips out of the source; far
+        endpoints neither serves (the Brooklyn-only origins) fall through
+        to the composite = the limited-N all-day running x->canal + the
+        local-population canal dwell (~1 min published, _canal_dwell) + the
+        R's all-day local running canal->8st/prince (canal sits between x
+        and 8st, so the terms sum to the all-day local running) — the
+        composite is valid ONLY when the destination is the pattern station
+        (8st/prince), i.e.
+        fr is on its SOUTH side (the Brooklyn trunk): the 10pm locals pass
+        through 8st/prince mid-route and ride on to 168 St, so segments
+        8st->far-north exist too, and their path never runs through canal
+        in that direction — for those, the R/W chain above is the only
+        applicable source (session-34 fix: the composite was previously
+        applied in both directions and returned None on the 8st->far-north
+        half, the rebaseline's no-op bug). n8src='weekend':
+        the N WEEKEND keymat span of the same pair (100% local, all-day,
+        n=213 — the measured all-day local; the sensitivity variant)."""
+        if self.n8src == "weekend":
+            ent = self._span_keymat("weekend", "N", d, fr, to)
+            return (ent[1], f"N-weekend n={ent[0]}") if ent else None
+        for rt in ("R", "W"):
+            ent = self._span_keymat(self.dt, rt, d, fr, to)
+            if ent is not None and ent[0] >= 30:
+                return ent[1], f"{rt}-weekday n={ent[0]}"
+        if self._station_of_key(to) not in ("8st", "prince"):
+            return None  # 8st->far-north block: R/W chain was the only source
+        can = self._E(("N", "canal"))
+        km = self.c._keymat(self.dt, "N", d)
+        is_loc = (km["enc"] == self._E(("N", "8st"))).any(axis=1) if km["n"] else None
+        e1 = self._span_keymat(self.dt, "N", d, fr, can,
+                               only=None if is_loc is None else ~is_loc)
+        e2 = self._span_keymat(self.dt, "R", d, can, to)
+        if e1 is None or e2 is None:
+            return None
+        dw = self._canal_dwell(d)
+        return (e1[1] + dw + e2[1],
+                f"composite (limited-N n={e1[0]} + canal-dwell {dw:.2f}"
+                f" + R n={e2[0]})")
+
+    def _rebaseline_night_bias(self, segs: dict, d: int) -> dict:
+        """Session 33 (owner green light): replace the night-biased local
+        pool on the 8st/prince-endpoint N segments with the all-day
+        counterfactual.
+
+        WHY: the weekday N's local pool = 4 trips, ALL 10pm local service
+        (18Av->8st = 42.29 min on n=4 — a night sliver ~9 min slower than
+        the all-day local running, ~33 = the owner's own estimate; 36.35
+        measured on the 100%-local weekend). B/C/G's direct 8 St alight
+        rides exactly this pool, so the 10pm sliver mis-prices the
+        scenario. (Session 29 documented it as dictionary gotcha #9 with a
+        report-only sensitivity; session 33 implements it as the canonical
+        counterfactual with --n8st-variant {ctf, weekend, raw}.)
+
+        TRIGGER (fires only on the weekday layer in practice):
+          * an endpoint is the 8st or prince station (the pattern-change
+            stations; node AND complex keys, via _station_of_key)
+          * n_l == 0 (the limited N never called 8st/prince, so every such
+            segment pool is local-only)
+          * n_loc <= 12 (a sliver pool — the weekend layer's 100%-local
+            service has n_loc = 213 and fails; that pool IS the all-day
+            truth, so no day_type special-casing is needed)
+          * >= 75% of the local samples depart at night (first-dep hour in
+            20:00-05:59)
+        Direction 1 has ZERO 8st/prince-endpoint segments (no southbound N
+        local calls 8st) so the method is a no-op there — and ride()'s
+        reverse-direction proxy reads n_seg[0], so the d0 injection also
+        fixes the d1 rides. Same-station hops (N:8st<->C:16, the
+        zero-distance node/complex bookkeeping) are skipped: their value is
+        a constant dwell-synthesis artifact, identical in every scenario
+        (cancels in deltas); re-baselining them with the R's measured dwell
+        would inject a fake delta.
+
+        DIRECTION (session-34 fix): the 10pm locals pass through 8st/prince
+        MID-ROUTE (Brooklyn -> ... -> 8st -> ... -> 168 St), so BOTH far->8st
+        AND 8st->far-north pools exist in n_seg. Every step therefore uses
+        the segment's OWN travel order (a before b, the _build_n_segments
+        invariant) — the pattern station is either endpoint, and the ctf
+        source is queried as (a, b), never inverted. (The session-33 build
+        hardcoded the pattern station as the destination: far->8st segments
+        were silently skipped by the posf<post gate, and 8st->far-north
+        segments queried the reverse direction and got None from every
+        source — 0 replacements, the silent no-op.)
+
+        REPLACEMENT (both m_loc and m_base — for these segments the pool is
+        local-only, so they are the same quantity): the all-day running per
+        _ctf_source in the segment's own direction. Every replaced segment
+        is recorded in self.n8_rebaseline[d] (source + sample sizes + old
+        value) for the meta/report and logged. The base model is untouched
+        (anchors and scenario A are byte-identical to pre-session-33)."""
+        self.n8_rebaseline[d] = []
+        if self.n8src == "raw":
+            return segs
+        c, E = self.c, self._E
+        km = c._keymat(self.dt, "N", d)
+        n, kmax = km["n"], km["kmax"]
+        if n == 0:
+            return segs
+        enc, idx = km["enc"], np.arange(kmax)
+        is_loc = (enc == E(("N", "8st"))).any(axis=1)
+        night = np.isin(km["hours"], (20, 21, 22, 23, 0, 1, 2, 3, 4, 5))
+        for (a, b), s in segs.items():
+            if s["n_l"] != 0 or s["n_loc"] == 0 or s["n_loc"] > 12:
+                continue
+            sa, sb = self._station_of_key(a), self._station_of_key(b)
+            if ("8st" not in (sa, sb)) and ("prince" not in (sa, sb)):
+                continue
+            near = a if sa in ("8st", "prince") else b
+            far = b if near is a else a
+            if self._station_of_key(far) == self._station_of_key(near):
+                continue  # same-station bookkeeping hop (see docstring)
+            # the segment's local samples, in the segment's OWN travel order
+            # (a before b by construction; the pattern station may be either
+            # endpoint — see DIRECTION in the docstring)
+            pf, pt = enc == a, enc == b
+            posf = np.where(pf, idx[None, :], kmax).min(axis=1).astype(float)
+            post = np.where(pt, idx[None, :], kmax).min(axis=1).astype(float)
+            posf[~pf.any(axis=1)] = np.nan
+            post[~pt.any(axis=1)] = np.nan
+            ok = np.isfinite(posf) & np.isfinite(post) & (posf < post) & is_loc
+            if not ok.any():
+                continue
+            if float(night[ok].mean()) < 0.75:
+                continue
+            ent = self._ctf_source(a, b, d)
+            if ent is None:
+                log(f"  WARN 8st-rebaseline {self.dt} dir{d} {a}->{b}: "
+                    f"no all-day source (n8src={self.n8src}); left as-is")
+                continue
+            ctf, src = ent
+            old = s["m_loc"] if s["m_loc"] is not None else s["m_base"]
+            s["m_loc"] = ctf
+            s["m_base"] = ctf
+            self.n8_rebaseline[d].append(
+                dict(a=a, b=b, far=far, near=near, n=s["n_loc"],
+                     old=round(old, 3) if old is not None else None,
+                     new=round(ctf, 3), src=src))
+        if self.v and self.n8_rebaseline[d]:
+            for r in self.n8_rebaseline[d][:6]:
+                log(f"    8st-rebaseline {self.dt} dir{d} {r['a']}->{r['b']}: "
+                    f"{r['old']} -> {r['new']} min ({r['src']})")
+            if len(self.n8_rebaseline[d]) > 6:
+                log(f"    ... and {len(self.n8_rebaseline[d]) - 6} more")
+        return segs
 
     # --------------------------------------------------------- span / slowdown
     def _span_newstops(self, d: int, a_enc: str, b_enc: str,

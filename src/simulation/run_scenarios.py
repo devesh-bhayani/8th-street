@@ -45,6 +45,16 @@ walks = 0 (scenario-invariant, cancel in deltas); canal has no walkshed
 buildings so its last mile = 0.
 
 Usage: ./.venv/bin/python src/simulation/run_scenarios.py [--quick]
+       [--n8st-variant ctf|weekend|raw]
+
+Session-33 additions: --n8st-variant selects the source for the 8st/prince
+night-bias re-baseline (the 4-trip 10pm local pool that B/C/G's direct 8 St
+alight rides; 42.29 min measured vs ~33 all-day — the owner's ~33-min
+weekday estimate): ctf = the all-day local counterfactual (canonical),
+weekend = the measured all-day weekend N local (36.35, sensitivity), raw =
+pre-session-33 behavior. The silver door stream now speaks CLOCK TIME (wp
+1.0) against the owner's observed ~60 min; the system-welfare grid keeps wp
+2 (owner instruction: personal calibration separate from system welfare).
 """
 from __future__ import annotations
 
@@ -483,6 +493,7 @@ def write_report(path, meta_out, res, lever, showcase_cells, silver_rows,
     w("measured corridor (rep-day 2025 world) + 982,968-cell demand surface")
     w(f"built {meta_out['built']}   runtime {runtime_s/60:.1f} min"
       f"   git {meta_out.get('git_tip', '?')}"
+      f"   n8st-variant {meta_out.get('n8st_variant', 'ctf')}"
       f"{'   [QUICK MODE]' if quick else ''}")
     w("")
     w("SCENARIO MENU (2025 = baseline; the data picks the winner)")
@@ -532,11 +543,13 @@ def write_report(path, meta_out, res, lever, showcase_cells, silver_rows,
         for s, v in rows.items():
             w(f"    {s:6s} {v}")
     w("")
-    w("SILVER DOOR STREAM (owner commute, 1 rider/day, weekday, wp 2; home =")
-    w("18th Ave & 72nd St, New Utrecht/Bay Ridge; two origin branches, each")
-    w("with its measured connector walk; door-to-door = connector + transit +")
-    w("final walk to the Silver Center door, 2x walk rule; BEST = min across")
-    w("branches; 'today' = the anchor branch the owner actually rides)")
+    w("SILVER DOOR STREAM (owner commute, 1 rider/day, weekday, wp 1 = CLOCK")
+    w("TIME; home = 18th Ave & 72nd St, New Utrecht/Bay Ridge; two origin")
+    w("branches, each with its measured connector walk; door-to-door =")
+    w("connector + transit + final walk to the Silver Center door at face")
+    w("value (the 2x rule is the system-welfare valuation, not this stream);")
+    w("BEST = min across branches; 'today' = the anchor branch the owner rides")
+    w("(session 33 calibration vs the owner's observed ~60-min commute)")
     for r in silver_rows:
         w("  " + "   ".join(str(x) for x in r))
     w("")
@@ -562,6 +575,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true",
                     help="reduced grid + top shapes only (dev loop)")
+    ap.add_argument("--n8st-variant", choices=["ctf", "weekend", "raw"],
+                    default="ctf",
+                    help="session-33 8st/prince night-bias rebaseline source: "
+                         "ctf = all-day local counterfactual (R/W weekday "
+                         "spans, the Brooklyn composite) - canonical, matches "
+                         "the owner's ~33 min; weekend = measured all-day "
+                         "weekend N local (36.35) - sensitivity; raw = "
+                         "pre-session-33 (the 4-trip 10pm pool, 42.29)")
     args = ap.parse_args()
     t0 = time.time()
     grid = make_grid(args.quick)
@@ -603,8 +624,9 @@ def main():
 
     # ---------------------------------------------------------- layers
     t1 = time.time()
-    layers = {dt: S.ScenarioLayer(corridor, dt, verbose=True) for dt in DTYPES}
-    log(f"layers in {time.time() - t1:.1f}s")
+    layers = {dt: S.ScenarioLayer(corridor, dt, verbose=True,
+                                  n8src=args.n8st_variant) for dt in DTYPES}
+    log(f"layers in {time.time() - t1:.1f}s (n8st-variant={args.n8st_variant})")
 
     # ------------------------------------------------------ self-tests
     # (run BEFORE the long passes: the fidelity gate must fail fast)
@@ -893,19 +915,26 @@ def main():
     # -------------------------------------------------------- silver stream
     # Owner's real commute (session 29): two branches from 18th Ave &
     # 72nd St, New Utrecht - D @ 71 St (complex 64) + N @ 18 Av (complex
-    # 74). Per branch: lw.options with o_walk = the measured connector
-    # (6.8 / 7.9 min, scenario-invariant) and d_walk = the RAW alight walk
-    # (x wp = the canonical 2x rule; the v1 stream passed wp*ow AND wp -
-    # a wp^2 double-count). Analytic best per branch; the reported
-    # personal number = the better branch. MC = the real hooked model on
-    # that best option, hour-filtered; for the owner cell the analytic
+    # 74). Session 33 (owner calibration against the observed ~60-min
+    # door-to-door): this stream speaks CLOCK TIME - wp = 1.0 (1 min walk
+    # costs 1 min; the 2x rule is a WELFARE valuation for the system grid,
+    # not the owner's clock). cost = o_walk + transit + d_walk at face
+    # value, so the numbers are comparable to the owner's lived ~60 min.
+    # The system-welfare grid keeps wp 2 (owner instruction: personal
+    # calibration separate from system welfare). Per branch: lw.options
+    # with o_walk = the measured connector (6.8 / 7.9 min, scenario-
+    # invariant) and d_walk = the RAW alight walk (x wp = 1.0; the v1
+    # stream passed wp*ow AND wp - a wp^2 double-count, fixed session 29).
+    # Analytic best per branch; the reported personal number = the better
+    # branch. MC = the real hooked model on that best option (also
+    # walk_penalty=1.0), hour-filtered; for the owner cell the analytic
     # best is a measured segment in every scenario (the base reach carries
-    # the 4 local sliver trips for the N 18av->8st leg), so the MC
-    # realizes it - a tag would mark any divergence.
+    # the 4 local sliver trips for the N 18av->8st leg, re-baselined by
+    # the session-33 night-bias fix), so the MC realizes it.
     lw = layers["weekday"]
     silver_rows = []
     for scen in S.SCENARIO_ORDER:
-        wp = wp_c
+        wp = 1.0  # session 33: clock time (the welfare grid keeps wp_c = 2)
         dw = DULL_DEFAULT if uses_dwell(scen) else None
         stab = tables[("weekday", scen, dw)]
         per_branch, bits = {}, []
@@ -962,7 +991,8 @@ def main():
             ow = lw.base.alight_walk(bap)
             mref = ChoiceModel(corridor, lw.hooks(scen, dw if dw is not None
                                                   else DULL_DEFAULT),
-                               day_type="weekday", verbose=False)
+                               day_type="weekday", walk_penalty=1.0,
+                               verbose=False)  # wp 1 = clock time (session 33)
             akey = lw.base._E(("N", bap))
             # MC the LAYER's analytic best option directly (mc_cost takes the
             # option identity; no choose re-derivation). 2026-11-03: the v1
@@ -1044,6 +1074,17 @@ def main():
 
     caveats = [
         "all times are PUBLISHED (planned) service - no delays, crowding, or bunching; the scenario delta is the clean scheduled effect",
+        (f"session-33 8st night-bias rebaseline (n8st-variant = {args.n8st_variant}): "
+         "8st/prince-endpoint N segment pools that are a <=12-trip night sliver of the "
+         "measured local service (weekday: the 4-trip 10pm pool; 18Av->8st = 42.29 min "
+         "measured) are re-baselined to the all-day counterfactual (ctf: R/W weekday "
+         "all-day local spans + the Brooklyn composite, 18Av->8st = 33.9 min ~= the "
+         "owner's ~33-min own estimate; weekend: the measured all-day weekend N local, "
+         "36.35 min; raw: no re-baseline). Session-34 direction fix: the sliver is "
+         "PAIR-SPECIFIC - slower on long Brooklyn->8st runs but faster on adjacent "
+         "8st/prince blocks and the 8st->far-north through-blocks, so B/C/G costs move "
+         "in BOTH directions (204 segments re-baselined on weekday dir0; 0 elsewhere); "
+         "the base model (anchors, scenario A) and the R/W kill side (F) are untouched"),
         f"base-A service coverage: {unserved['weekday']['share_of_rides']:.1%} of weekday rides / {unserved['weekend']['share_of_rides']:.1%} of weekend rides are structurally unserved in EVERY scenario (the 424-complex demand grid spans all of NYC; the model is direct-or-one-transfer over the 11-node BMT corridor, and node keys like '34st' conflate the Herald/Penn station complexes, so a complex's own route label can fail to match its resolved key's measured callers) - these cancel in scenario deltas and only bound absolute levels; see DATA_DICTIONARY use_stops.json (Session 18: the 32-stop node slice alone left 95.8% unserved)",
         "day-level expected waits; the 8am/5pm Monte-Carlo showcase (mc_size 300, seed 20261030) is the hour-filtered view (the day-vs-peak wait difference is ~10-20% on the BMT locals)",
         "legs into zero-arrival stops (8st/14st/49st) use the corridor-v2 dep->dep - dwell synthesis (per-line medians); the dwell sweep {20,50,90,120 s} covers the uncertainty and only B/C/F/G depend on it (120 s = the measured per-line N level)",
@@ -1061,8 +1102,10 @@ def main():
     # (unserved = base-A coverage, computed above before the caveats list)
     meta_out = dict(
         built=time.strftime("%Y-%m-%d %H:%M:%S"),
-        version="scenarios v1 (session 25)",
+        version="scenarios v1.1 (session 33: 8st night-bias rebaseline + clock-time silver stream)",
         git_tip=os.popen("git rev-parse --short HEAD").read().strip(),
+        n8st_variant=args.n8st_variant,
+        n8_rebaseline={dt: layers[dt].n8_rebaseline for dt in DTYPES},
         grid=grid, quick=bool(args.quick),
         n_cells=int(len(tab)), n_shapes=int(len(shapes_all)),
         shapes_per_dt={dt: int(len(shapes[dt])) for dt in DTYPES},
