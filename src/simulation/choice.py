@@ -155,8 +155,17 @@ class ChoiceModel:
     def __init__(self, corridor: Corridor, hooks: Hooks | None = None,
                  day_type="weekday", walk_penalty=2.0,
                  transfer_same=1.5, transfer_cross=3.0,
-                 p_campus=None, mc_size=300, rng_seed=20261030, verbose=True):
+                 p_campus=None, mc_size=300, rng_seed=20261030, verbose=True,
+                 node_stops_map=None, walk_aps=None):
+        """`node_stops_map` (default NODE_BASE_STOPS = the 8st 10 nodes) and
+        `walk_aps` (default WALK_APS = the 8st 5 APs) parameterize the two
+        places the class is otherwise 8st-hardcoded: the name->node table
+        (and the 1-transfer alight-node set in options_for) and the walk
+        matrix indexing. Defaults reproduce the 8st behavior byte-for-byte;
+        the L mirror passes L_NODE_STOPS / L_WALK_APS (24 each)."""
         self.c = corridor
+        self.node_stops_map = node_stops_map or NODE_BASE_STOPS
+        self.walk_aps = list(walk_aps) if walk_aps is not None else list(WALK_APS)
         self.hooks = hooks
         self.dt = day_type
         self.walk_penalty = walk_penalty
@@ -171,7 +180,7 @@ class ChoiceModel:
         # node stop names for the exact name->node match
         st = pd.read_csv(STOPS, dtype=str)
         name2node = {}
-        for node, bases in NODE_BASE_STOPS.items():
+        for node, bases in self.node_stops_map.items():
             for b in bases:
                 r = st[st["stop_id"] == b]
                 if len(r):
@@ -183,10 +192,10 @@ class ChoiceModel:
                                     "hall", "28st", "23st")}
             _log(f"name2node (corridor stops): {interesting}")
 
-        # walk matrix (5x5, minutes) indexed by AP name
+        # walk matrix (n x n, minutes) indexed by AP name
         W = self.c.walk_matrix
-        self.walk = {a1: {a2: float(W[i, j]) for j, a2 in enumerate(WALK_APS)}
-                     for i, a1 in enumerate(WALK_APS)}
+        self.walk = {a1: {a2: float(W[i, j]) for j, a2 in enumerate(self.walk_aps)}
+                     for i, a1 in enumerate(self.walk_aps)}
 
         # campus buildings: valid in_campus rows, walk minutes per AP
         wb = pd.read_csv(WALKSHED)
@@ -344,7 +353,7 @@ class ChoiceModel:
                     continue
                 cost = self.walk_penalty * (o_walk + d_walk) + wait + ride
                 opts.append((("direct", rt, None, None, d), cost, wait, ride, 0.0))
-            for node in NODE_BASE_STOPS:
+            for node in self.node_stops_map:
                 nkey = self._E(("N", node))
                 r1s = []
                 for rt in self.c.routes:
@@ -546,21 +555,29 @@ if __name__ == "__main__":
                                                        r.dest_routes, r.hour, 0.0, dw)[:4]:
                 print(f"    opt {op2} cost={c2:.2f}")
 
-    # 2) Silver stream: 49 St (10) -> campus, 8am & 5pm
-    cid = meta["silver"]["origin_complex"]
-    ckey = m.resolve(cid, meta["silver"]["origin_name"])
-    print(f"\nsilver origin {meta['silver']['origin_name']} -> key {ckey}")
-    for hour in (8, 17):
-        for ap in ["8st", "14st", "w4"]:
-            akey = ("N", ap)
-            ow = m.alight_walk(ap)
-            ch = m.choose(ckey, akey, ["N", "R", "W"], ["N", "R", "W"], hour, 0.0, ow)
-            if ch:
-                op, cost, wait, ride, tpen = ch
-                print(f"  {hour:02d}: alight {ap:5s} best={op[0]} {op[1]} via {op[3]} dir{op[4]} "
-                      f"cost={cost:.2f} (wait {wait:.2f} ride {ride:.2f} walk {ow:.2f})")
-            else:
-                print(f"  {hour:02d}: alight {ap:5s} UNSERVED")
+    # 2) Silver stream: owner origin -> campus, 8am & 5pm
+    # (session-29 branch schema: D 71 St + N 18 Av; per-branch o_walk, mirroring
+    # the run_scenarios silver-stream convention)
+    alight_label = {  # entrance labels (stops.txt); mirrors run_scenarios.ALIGHT_LABEL
+        "8st": ["R", "W"],
+        "14st": ["L", "N", "Q", "R", "W", "4", "5", "6"],
+        "w4": ["B", "D", "F", "M", "W", "4", "5", "6"],
+    }
+    for br in meta["silver"]["branches"]:
+        ckey = m.resolve(br["origin_complex"], br["origin_name"])
+        print(f"\nsilver origin {br['label']} ({br['origin_name']}) -> key {ckey}")
+        for hour in (8, 17):
+            for ap in ["8st", "14st", "w4"]:
+                akey = ("N", ap)
+                ow = m.alight_walk(ap)
+                ch = m.choose(ckey, akey, list(br["routes"]), alight_label[ap],
+                              hour, br["o_walk"], ow)
+                if ch:
+                    op, cost, wait, ride, tpen = ch
+                    print(f"  {hour:02d}: alight {ap:5s} best={op[0]} {op[1]} via {op[3]} dir{op[4]} "
+                          f"cost={cost:.2f} (wait {wait:.2f} ride {ride:.2f} walk {ow:.2f})")
+                else:
+                    print(f"  {hour:02d}: alight {ap:5s} UNSERVED")
 
     # 3) headway sanity at 8st (measured, day-level)
     for rt in ["N", "R", "W"]:
