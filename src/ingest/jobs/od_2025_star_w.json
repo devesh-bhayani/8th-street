@@ -1,0 +1,23 @@
+{
+  "dataset": "y2qv-fytt",
+  "out": "data/raw/od_2025_star_w_oadata.csv",
+  "state": "data/raw/od_2025_star_w_oadata.state.json",
+  "select": "timestamp,day_of_week,hour_of_day,origin_station_complex_id,origin_station_complex_name,destination_station_complex_id,destination_station_complex_name,estimated_average_ridership",
+  "where_prefix": "((origin_station_complex_id = 1 or origin_station_complex_id = 2 or origin_station_complex_id = 3 or origin_station_complex_id = 4 or origin_station_complex_id = 5 or origin_station_complex_id = 6 or origin_station_complex_id = 8 or origin_station_complex_id = 9 or origin_station_complex_id = 10 or origin_station_complex_id = 13 or origin_station_complex_id = 14 or origin_station_complex_id = 16 or origin_station_complex_id = 17 or origin_station_complex_id = 20 or origin_station_complex_id = 22 or origin_station_complex_id = 79 or origin_station_complex_id = 167 or origin_station_complex_id = 318 or origin_station_complex_id = 329 or origin_station_complex_id = 461 or origin_station_complex_id = 602 or origin_station_complex_id = 607 or origin_station_complex_id = 611 or origin_station_complex_id = 613 or origin_station_complex_id = 623 or origin_station_complex_id = 624 or origin_station_complex_id = 635) or (destination_station_complex_id = 1 or destination_station_complex_id = 2 or destination_station_complex_id = 3 or destination_station_complex_id = 4 or destination_station_complex_id = 5 or destination_station_complex_id = 6 or destination_station_complex_id = 8 or destination_station_complex_id = 9 or destination_station_complex_id = 10 or destination_station_complex_id = 13 or destination_station_complex_id = 14 or destination_station_complex_id = 16 or destination_station_complex_id = 17 or destination_station_complex_id = 20 or destination_station_complex_id = 22 or destination_station_complex_id = 79 or destination_station_complex_id = 167 or destination_station_complex_id = 318 or destination_station_complex_id = 329 or destination_station_complex_id = 461 or destination_station_complex_id = 602 or destination_station_complex_id = 607 or destination_station_complex_id = 611 or destination_station_complex_id = 613 or destination_station_complex_id = 623 or destination_station_complex_id = 624 or destination_station_complex_id = 635))",
+  "month_column": "month",
+  "months": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "page_size": 10000,
+  "pause": 0.5,
+  "notes": "Act Two Part Two v2 2025 PLACEBO TWIN (W side): identical anchor set + structure as the 2026 star job, dataset y2qv-fytt (2025 edition). No re-plan in 2025 => the same DID structure must land ~0; attribution confidence for the v2 2026 elasticity depends on it. months 1-10, one 7-day window each."
+}
