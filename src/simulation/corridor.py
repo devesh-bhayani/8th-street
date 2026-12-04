@@ -401,6 +401,11 @@ class Corridor:
         self._dwell_meta = {}
         self._dwell_meta_line = {}
         self._dedup_meta = {}
+        # (day_type, route, encoded key) -> {BASE stop id: calls} on the rep
+        # days (filled by _extract_planning). Tells the scenario layer which
+        # routes board from the SAME platform at a key (the first-train /
+        # common-lines wait). No world value depends on it.
+        self.route_key_stops = {}
 
         t0 = time.time()
         self._log("building corridor v2 (planning files) ...")
@@ -817,6 +822,13 @@ class Corridor:
             rt = s["line"].iloc[0]
             if rt not in lines:
                 continue
+            for j in range(len(stops)):
+                for kk in ((("N", st2n[stops[j]]),) if stops[j] in st2n else ()) \
+                        + ((("C", str(st2c[stops[j]])),) if stops[j] in st2c else ()):
+                    # (__dict__: subclasses such as CorridorL skip __init__)
+                    cnt = self.__dict__.setdefault("route_key_stops", {}) \
+                        .setdefault((day_t, rt, self._enc(kk)), {})
+                    cnt[stops[j]] = cnt.get(stops[j], 0) + 1
             self.worlds[day_t].setdefault(rt, []).append({
                 "trip_id": tid,
                 "dir": int(s["dir"].iloc[0]),

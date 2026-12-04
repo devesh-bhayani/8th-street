@@ -20,8 +20,9 @@ Where that leaves the project:
 - **Induced demand at 8 St is unmeasured.** The DID did not measure it, and the earlier
   latent bound ($25–31M/yr at f_new = 0.5) multiplied added N stops by riders per stop,
   which treats trains as demand. Neither number should be quoted.
-- **The welfare ledger is provisional** and counts existing riders only; a review on
-  2026-12-04 found model issues that are being fixed next (listed under the ledger).
+- **The welfare ledger counts existing riders only** and now includes operating cost. After
+  the 2026-12-04 simulation fixes, no 8 St scenario clearly beats today's service: B, C and G
+  are within ±$3M/yr of zero net, F loses, and D's rider benefit is ~3% of its operating cost.
 - **Still standing:** the walk-time and shuttle analyses and the data-verification work.
 
 ## Correction: the mid-2026 "re-plan" was not a service change
@@ -71,33 +72,65 @@ by station pair.
 
 `analysis/placebo_in_space.py` reproduces this (it needs the local v2 panel).
 
-## The welfare ledger (provisional — existing riders only)
+## The welfare ledger (existing riders, with operating cost — fixed 2026-12-04)
 
-| Scenario | Annual net welfare, existing riders (ctf, 120 s dwell, VoT $10/h) |
-|---|---|
-| **B** — N starts stopping at 8 St (R/W keep it) | ≈ −$0.6M/yr |
-| **C** — N runs local to Whitehall (R/W keep 8 St) | ≈ −$1.8M/yr |
-| **D** — R/W headways ×0.5 | ≈ +$26.3M/yr rider benefit — **operating cost not counted** |
-| **E** — existing NYU shuttle, as-is or re-serviced | $0 |
-| **F** — R/W stop at 8 St removed (Wolk-style) | ≈ −$8.8M/yr |
-| **G** — N adds 8 St and R/W drop it | ≈ +$3.4M/yr |
+Riders' time valued at $10/h (the project's headline; USDOT's 2025 guidance uses $19.40/h for
+personal travel), wp 2, one measured stop penalty of 43 s, waits for the first train among the
+routes of one platform. Operating cost = car-hours added or saved × $295.07 (NTD 2024, NYC
+Transit heavy rail, fully allocated — an upper bound on the marginal cost), 10-car trains.
+Induced demand is not included (see Status).
 
-![Scenario welfare, provisional](viz/scenarios_welfare.png)
+| Scenario | Riders, $M/yr | Operating cost, $M/yr | Net, $M/yr | Break-even value of time |
+|---|---|---|---|---|
+| **B** — N starts stopping at 8 St (R/W keep it) | +0.4 | 2.0 | −1.6 | $50/h |
+| **C** — N runs local to Whitehall (R/W keep 8 St) | +1.0 | 4.0 | −3.0 | $39/h |
+| **D** — R/W trains twice as often | +16.0 | 474.5 | −458.6 | $297/h |
+| **E** — NYU shuttle, as-is or every 5 min | 0 | not costed | 0 | — |
+| **F** — R/W stop at 8 St removed (Wolk-style) | −12.5 | −4.8 (saved) | −7.8 | $4/h (below this, the saving wins) |
+| **G** — N adds 8 St and R/W drop it | −1.2 | −2.8 (saved) | +1.5 | $22/h (below this, the saving wins) |
 
-Known issues to fix before these numbers can carry a recommendation (2026-12-04 review):
+![Scenario welfare and net of operating cost](viz/scenarios_welfare.png)
 
-1. **Stop-cost bug** (`src/simulation/scenarios.py::_slowdown`): the accel/decel term uses the
-   local a→s leg only and is added as `slow / 60.0` (minutes treated as seconds), so it
-   contributes ≈ 0 — every scenario's stop cost is just the dwell assumption.
-2. **Dwell.** The canonical 120 s is the N's line-wide median planned hold at timing points,
-   not an 8 St value; the timetable's own 14 St → 8 St block is 90 s including running. B's
-   sign and G's size both hinge on it.
-3. **Waits.** Each route's wait is computed alone and the cheapest single route wins, so a rider
-   who boards whichever train comes first is mis-costed — this understates B and overstates D
-   and G. Waiting is also weighted the same as riding.
-4. **D has no cost.** Doubling R and W service is roughly 20M extra car-miles a year — on the
-   order of $400M/yr at NYC Transit's ~$18.6 operating cost per car revenue mile (2024 NTD) —
-   before extra trains and crews, and it may exceed track capacity.
+What this says, within the model:
+
+- **No 8 St scenario is a clear win once costs are counted.** B, C and G each move existing
+  riders by about ±$1M/yr, less than the cost or saving of the running time they change. Their
+  signs flip within the stop-penalty sweep (B: +$0.6M at 30 s, −$0.5M at 120 s; G: −$1.7M at
+  30 s, +$2.0M at 120 s) and with how running time is costed. Treat them as close to zero.
+- **D is not a contender.** Its rider benefit ($16M/yr) is about 3% of its operating cost; it
+  would pay only if an hour were worth ~$300. It would also need ~30–32 R+W trains an hour on
+  the Broadway local track in the 8 am peak (15–16 today).
+- **Removing the R/W stop (F) clearly hurts:** −$12.5M/yr for riders against a $4.8M/yr saving.
+- If waiting is valued at twice riding (the USDOT rule for out-of-vehicle time), riders' values
+  become B +1.3, C +3.3, D +33.5, F −12.8, G −2.6 ($M/yr): the conclusions above don't change.
+
+How the numbers moved from the Nov-20 run ($M/yr, existing riders, VoT $10/h; each step adds one
+fix — PLAN §8.13 has the full table):
+
+| | Nov-20 run | slowdown bug removed | measured stop penalty (43 s) | first-train waits | net of operating cost |
+|---|---|---|---|---|---|
+| B | −0.6 | −0.6 | +0.1 | +0.4 | −1.6 |
+| C | −1.8 | −1.8 | +0.8 | +1.0 | −3.0 |
+| D | +26.3 | +26.3 | +26.3 | +16.0 | −458.6 |
+| F | −8.8 | −8.8 | −12.7 | −12.5 | −7.8 |
+| G | +3.4 | +3.5 | +0.1 | −1.2 | +1.5 |
+
+What was fixed (2026-12-04 review; `src/simulation/`):
+
+1. **Stop cost.** The old cost of a stop was the N's 120-s planned dwell at major timetable
+   stations (Canal, 34 St, terminals: often schedule holds), plus a slowdown term that compared
+   half a trip leg with a whole one and divided minutes by 60, so it added ≈ −3 s. Now one
+   penalty is measured from the published timetable: the R/W take 43 s longer per local stop
+   than the N/Q between 34 St and 14 St (46 s on 14 St–Canal as a cross-check). The same value
+   prices a stop the N gains (B/C/G) and one the R/W lose (F/G), swept 30–120 s.
+2. **Waits.** A rider who can take the R or the W used to be charged the wait for one of them.
+   Riders now board the first train among the routes serving their platform (the standard
+   common-lines strategy, at the origin and at a transfer); `--waits single` restores the old
+   rule.
+3. **Operating cost** for every scenario, plus a peak-hour capacity check for D.
+
+The model was re-run off the Mac with a harness that reproduces the Nov-20 run on all 8,640
+result rows (to 1e-10 min/day) before any fix was applied (PLAN §8.13).
 
 ## What still stands
 
@@ -111,7 +144,7 @@ Known issues to fix before these numbers can carry a recommendation (2026-12-04 
 
 ## Repo map
 
-- `PLAN.md` — research plan and session log (§8.12 = this correction)
+- `PLAN.md` — research plan and session log (§8.12 = the Act Two correction, §8.13 = the simulation fixes)
 - `data/DATA_DICTIONARY.md` — every dataset, provenance, verification stats, gotchas
 - `src/` — ingest (Socrata/OData pullers), geo, demand, analysis (DID ladder), simulation (A–G), viz
 - `analysis/service_continuity.py` — the re-plan check (MTA schedules + GTFS calendars) → `viz/service_continuity.png`
