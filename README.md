@@ -2,74 +2,120 @@
 
 An operations-research and data-analysis case for adding weekday N-train service at
 8 St–NYU (the N currently skips it while the R/W stop). Two acts: a rider-welfare
-simulation of seven service scenarios (Act One), and a measurement, from real OD
-data, of what a service change like this actually does to ridership (Act Two).
+simulation of seven service scenarios (Act One), and an attempt to measure, from real
+OD data, how ridership responds to a service change like this (Act Two — **withdrawn**,
+see below).
 
-## The verdict (locked, 2026-12-01)
+## Status (corrected 2026-12-04)
 
-The measured ridership response to a real 2026 add-service change at already-served
-stops is **small: about −1.5% [−2.0..−1.0]** — under a pre-set 3-band decision
-rule this is **Band 1 (≤10%): latent-demand claims fall out of the case.** The 8 St
-decision is therefore a **time-savings case, not a demand-creation case**:
+The verdict published on 2026-12-01 ("Band 1: latent-demand claims fall out of the case")
+is **withdrawn**. It rested on a natural experiment — a "mid-2026 Broadway re-plan" of the
+W and R — that did not happen: the MTA's published schedules show the same W and R service
+at every "treated" station in every month from January 2025 through August 2026. Act Two
+compared stations whose service never changed, so its numbers say nothing about how riders
+respond to added service.
 
-| Scenario | Annual net rider welfare (Band-1 ledger) |
+Where that leaves the project:
+
+- **Induced demand at 8 St is unmeasured.** The DID did not measure it, and the earlier
+  latent bound ($25–31M/yr at f_new = 0.5) multiplied added N stops by riders per stop,
+  which treats trains as demand. Neither number should be quoted.
+- **The welfare ledger is provisional** and counts existing riders only; a review on
+  2026-12-04 found model issues that are being fixed next (listed under the ledger).
+- **Still standing:** the walk-time and shuttle analyses and the data-verification work.
+
+## Correction: the mid-2026 "re-plan" was not a service change
+
+Act Two's v2 DID treated the midtown W stops (Times Sq, 34 St–Herald Sq, Lexington Av/59 St —
+"B1, the 8 St analog"), the W's Astoria and Broadway stops, and sixteen R stops in Brooklyn
+(Court St, the 4th Av line, Bay Ridge) as having *gained* service in July 2026, and 86 St on
+the Sea Beach line as having *lost* W service. Checked month by month in one source — the MTA
+Subway Schedules datasets for 2025 (`q9nv-uegs`) and 2026 (`g8es-h7gb`, published through
+2026-09-03):
+
+- the W stops at Times Sq, 34 St, 57 St, Lexington Av/59 St and Astoria–Ditmars in every month
+  of 2025 and 2026 (about 3,500–4,300 scheduled stops a month through July; fewer in August);
+- the R stops at Court St, 4 Av–9 St, 36 St and Bay Ridge–95 St in every month
+  (about 6,600–8,600 a month);
+- W trips to 86 St (Gravesend) run in every month of both years — they are the W's long-standing
+  rush-hour Brooklyn trips, i.e. the "44-stop monster";
+- in our own October-2026 GTFS feed, every weekday W and R trip — including the Gravesend and
+  Bay Pkwy W trips and the 45-stop R — sits on one weekday calendar valid
+  **2026-05-26 → 2026-10-31**, which starts before the claimed mid-July change.
+
+![Scheduled W/R stops at the "treated" stations, 2025–2026](viz/service_continuity.png)
+
+`analysis/service_continuity.py` reproduces this (live from the API, or `--snapshot` offline
+from `analysis/service_continuity_snapshot.csv`).
+
+**How it happened.** Dominant-path summaries of the Socrata schedule pulls (~98% of W trips are
+Astoria↔Whitehall) were compared against a full route-variant census of the Oct-2026 GTFS, so
+the W's few daily Brooklyn trips looked new. Station labels compounded it (there is one Astoria
+line, not "east/west arms"; the R's Brooklyn route is the 4th Av line, not Sea Beach), and the
+pre-period R was described two incompatible ways without a same-source check. Related: OD rows
+are not a sampled week — the MTA publishes each value as an average for that hour and day of
+week across the calendar month — so the "one 7-day window per month / chunk luck" reading in
+the data dictionary is corrected too.
+
+**What the DID numbers are now: placebo comparisons.** Re-running the same estimator with each
+of the 53 star-slice stations as a fake one-station treatment shows how much a station moves
+with no service change: a standard deviation of 5 percentage points, from −12.3% to +12.5%.
+Borough Hall's +4.9% (presented as proof the "detector works") ranks 11th of 53; the B1 midtown
+trio's −1.0% sits inside the range of random three-station groups (−5.2% … +6.5%); and 86 St on
+the Sea Beach line (−12.3%, the lowest of the 53) is a station-specific shock, not a W removal.
+The cell-clustered 95% intervals v2 reported (about ±1–1.5 points) would call 81% of these
+no-treatment stations "significant": treatment varies by station, but the errors were clustered
+by station pair.
+
+![One-station and three-station placebo estimates](viz/placebo_in_space.png)
+
+`analysis/placebo_in_space.py` reproduces this (it needs the local v2 panel).
+
+## The welfare ledger (provisional — existing riders only)
+
+| Scenario | Annual net welfare, existing riders (ctf, 120 s dwell, VoT $10/h) |
 |---|---|
-| **D** — R/W headways ×0.5 | **≈ +$26.3M/yr** — the largest lever, never relied on induced demand |
-| **B** — N starts stopping at 8 St (R/W keep it) | **small net loss** — its old positive was entirely the dropped latent carrier |
-| **C** — N runs lower-local (8 St–Canal–Whitehall), R/W keep the stop | **small net loss** — same latent-carrier story |
-| **G** — both at once: N adds 8 St **and** R/W drop it | **≈ +$3.4M/yr captured-only** (was ≈ +$31.0M latent-inclusive) |
-| **F** — kill the R/W stop (the "Wolk" proposal) | ≈ −$8.8M/yr — dominated |
-| **E** — an 8 St shuttle | exactly $0 |
+| **B** — N starts stopping at 8 St (R/W keep it) | ≈ −$0.6M/yr |
+| **C** — N runs local to Whitehall (R/W keep 8 St) | ≈ −$1.8M/yr |
+| **D** — R/W headways ×0.5 | ≈ +$26.3M/yr rider benefit — **operating cost not counted** |
+| **E** — existing NYU shuttle, as-is or re-serviced | $0 |
+| **F** — R/W stop at 8 St removed (Wolk-style) | ≈ −$8.8M/yr |
+| **G** — N adds 8 St and R/W drop it | ≈ +$3.4M/yr |
 
-## The measurement that locked it
+![Scenario welfare, provisional](viz/scenarios_welfare.png)
 
-The mid-2026 Broadway re-plan (the MTA's own, not ours) moved service at 62
-anchor complexes. We difference-in-differenced **31.6M measured OD rows**
-(Jan–Oct, one Monday-anchored week per month, every affected station-pair cell)
-against a **no-re-plan 2025 twin** on the identical anchors. Every source file is
-per-month count-gated against the API: W-2026 (10/10) and the two 2025 twins
-(20/20) are exact-to-API (0.0000% drift); R-2026 runs 710 of 20.6M rows short
-(0.0034%) — Socrata republish drift between file freeze and recount, documented
-in the data dictionary.
+Known issues to fix before these numbers can carry a recommendation (2026-12-04 review):
 
-![2026 vs 2025 DID, forest plot](viz/v2_did_forest.png)
+1. **Stop-cost bug** (`src/simulation/scenarios.py::_slowdown`): the accel/decel term uses the
+   local a→s leg only and is added as `slow / 60.0` (minutes treated as seconds), so it
+   contributes ≈ 0 — every scenario's stop cost is just the dwell assumption.
+2. **Dwell.** The canonical 120 s is the N's line-wide median planned hold at timing points,
+   not an 8 St value; the timetable's own 14 St → 8 St block is 90 s including running. B's
+   sign and G's size both hinge on it.
+3. **Waits.** Each route's wait is computed alone and the cheapest single route wins, so a rider
+   who boards whichever train comes first is mis-costed — this understates B and overstates D
+   and G. Waiting is also weighted the same as riding.
+4. **D has no cost.** Doubling R and W service is roughly 20M extra car-miles a year — on the
+   order of $400M/yr at NYC Transit's ~$18.6 operating cost per car revenue mile (2024 NTD) —
+   before extra trains and crews, and it may exceed track capacity.
 
-Two takeaways. **(1) The detector works:** Borough Hall, a *pure add* (a stop that
-gained service it never had), is the only bucket that separates from its 2025 twin —
-+4.4% vs −1.4%, CIs far apart. The machine has the power to see real demand
-responses. **(2) At already-served stops the response is ≈ 0:** the 8 St analog
-(B1 midtown adds) moves +1.0 pp year-over-year — exactly the same gap its own
-placebo spec shows — i.e., background drift, not the re-plan. Even the most
-generous sensitivity is +2.0%, and removals bite ~3× harder than adds (−12.8%):
-riders mode-shift; they are loss-averse to service. Every reading sits 10× from the
-10% band boundary.
+## What still stands
 
-## The welfare ledger
-
-![Scenario welfare, Band-1 ledger](viz/scenarios_welfare.png)
-
-Canonical choice model (measured GTFS + walk graph + OD demand, 120 s dwell,
-VoT $10/h): **D is the no-regret lever; G's case is the ~5–6 min/day door-to-door
-saving for riders it directly serves, net of the delay it adds to through-riders.**
-Two ledgers are kept strictly separate: the one-rider door-to-door view (what a
-single 8 St rider gains or loses, the model's `wp=1`) and the system-wide sum over
-all affected riders (`wp=2`).
-
-## Honest caveats
-
-- Ranges, not points; the 2025 twins land at −2.0…−2.5% (a persistent fall
-  seasonal dip), so year-over-year differences are descriptive point arithmetic,
-  not tested interactions (PLAN §8.11b).
-- The re-plan's effective date is unknown within (Jul 10, Oct 5]; the main spec is
-  safe under every candidate, the Jul/Aug sensitivities straddle.
-- The latent-demand streams in B/C/G were an explicit upper bound (f_new = 0.5);
-  the measurement says the real-world analogue of f_new is ≈ 0 at already-served
-  stops — that is what cut G from $31M to $3.4M.
+- **Walk times** (OSM walk network, UTM 18N): 8 St–NYU is the closest station for ~43% of
+  campus and the only ≤ 5-minute stop for 36% of it; an N rider alighting at 8 St instead of
+  14 St saves a median ~5 minutes of walking.
+- **The NYU shuttle** doesn't close the gap: ~10-minute best-case median waits at the
+  715 Broadway hub and no winter-break service.
+- **Data engineering:** per-month count-vs-API verification of every OD pull, and the MTA source
+  defects and gotchas documented in `data/DATA_DICTIONARY.md`.
 
 ## Repo map
 
-- `PLAN.md` — living research plan and session log (the full narrative; §8.7–§8.11b)
+- `PLAN.md` — research plan and session log (§8.12 = this correction)
 - `data/DATA_DICTIONARY.md` — every dataset, provenance, verification stats, gotchas
 - `src/` — ingest (Socrata/OData pullers), geo, demand, analysis (DID ladder), simulation (A–G), viz
-- `reports/scenarios_report.txt` · `data/processed/latent_ml_v2_report.txt` — the two canonical runs
-- `viz/` — the two charts above (`./.venv/bin/python src/viz/final_charts.py` regenerates them)
+- `analysis/service_continuity.py` — the re-plan check (MTA schedules + GTFS calendars) → `viz/service_continuity.png`
+- `analysis/placebo_in_space.py` — no-treatment spread of the v2 estimator → `viz/placebo_in_space.png`
+- `reports/scenarios_report.txt` · `data/processed/latent_ml_v2_report.txt` — local run outputs (gitignored)
+- `viz/` — charts; `./.venv/bin/python src/viz/final_charts.py` regenerates `scenarios_welfare.png` and
+  `v2_did_forest.png` (now labelled as placebo comparisons)

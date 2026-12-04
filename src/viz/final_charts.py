@@ -1,15 +1,16 @@
 #!/usr/bin/env python
-"""Publication charts for the final 8 St go/no-go (Band-1 ledger).
+"""Charts for the 8 St case (corrected 2026-12-04, PLAN section 8.12).
 
 Reads:
   data/processed/latent_ml_v2_report.txt   (v2 star-slice DID, 2026 vs 2025 twin)
   reports/scenarios_report.txt             (Phase-4 scenario run; latent $/day streams)
 
 Writes (high-DPI PNGs):
-  viz/v2_did_forest.png       2026 vs 2025 DID forest, Band-1 +/-10% threshold band
-  viz/scenarios_welfare.png   annual net welfare A-G; G captured-only +$3.4M vs the
-                              dropped ~$31M latent-inclusive bound (B/C the same story:
-                              their whole positive is the dropped latent carrier)
+  viz/v2_did_forest.png       the v2 DID estimates, labelled as what they are: placebo
+                              comparisons (no W/R service changed at these stations -
+                              analysis/service_continuity.py); no decision band
+  viz/scenarios_welfare.png   annual net welfare A-G for EXISTING riders only (provisional;
+                              the withdrawn latent-inclusive bounds are not drawn)
 
 Palette: dataviz reference palette (light surface). Forest series: slot-1 blue (2026,
 direct-labeled) / slot-2 orange (2025 twin, hollow markers - shape carries identity,
@@ -34,7 +35,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, Patch
+from matplotlib.patches import Patch
 from matplotlib.lines import Line2D
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,8 +52,6 @@ INK = "#191919"
 INK2 = "#666666"
 GRID = "#e7e7e7"
 BASE = "#c2c2c2"
-WASH = "#efefef"     # neutral Band-1 context wash
-OUTLINE = "#8a8a8a"  # dropped latent bound (neutral, outlined only)
 
 # ---- canonical annual verdicts (PLAN section 8.9, $M/yr, ctf, VoT $10/h) ----
 CANON = {  # scenario -> (band1_value, latent_inclusive_bound or None)
@@ -80,14 +79,15 @@ TE_RE = re.compile(
     r" cell-cluster 95% (?P<lo>[+-]?[\d.]+)\.\.(?P<hi>[+-]?[\d.]+)\)")
 SEC_RE = re.compile(r"^SECTION (\w+)")
 
-# (section, report label, plot label)
+# (section, report label, plot label) - plot labels say what the stations are, not the
+# withdrawn re-plan reading (PLAN 8.12)
 ARMS = [
     ("W", "B1 mid-corridor adds = THE 8st analog",
-     "B1 adds at ALREADY-SERVED stops (8 St analog)\nmidtown W-side"),
-    ("POOL", "B1 mid-corridor adds = THE 8st analog", "B1 pooled W+R"),
-    ("R", "B4 R tail (16 stops)", "B4 R tail (16 stops)"),
-    ("R", "B5 pure add (Borough Hall)", "B5 Borough Hall\npure add"),
-    ("W", "W-removed arm (79, consistency)", "86 St-N (W) service REMOVED"),
+     "Midtown W stops (B1)\nW-side panel"),
+    ("POOL", "B1 mid-corridor adds = THE 8st analog", "Midtown W stops (B1)\npooled W+R panel"),
+    ("R", "B4 R tail (16 stops)", "R stops in Brooklyn (B4)"),
+    ("R", "B5 pure add (Borough Hall)", "Borough Hall / Court St (B5)"),
+    ("W", "W-removed arm (79, consistency)", "86 St, Sea Beach line"),
 ]
 
 
@@ -124,9 +124,6 @@ def forest() -> None:
     fig, ax = plt.subplots(figsize=(8.6, 5.6))
     fig.patch.set_facecolor("white")
     n = len(rows)
-    ax.axvspan(-10, 10, color=WASH, zorder=0)
-    for x in (-10, 10):
-        ax.axvline(x, color=INK2, lw=1.2, ls=(0, (5, 4)), zorder=1)
     ax.axvline(0, color=BASE, lw=1.2, zorder=1)
     ax.xaxis.grid(True, color=GRID, lw=0.8, zorder=0)
     ax.set_axisbelow(True)
@@ -163,28 +160,27 @@ def forest() -> None:
         ax.spines[spine].set_visible(False)
     ax.spines["bottom"].set_color(BASE)
 
-    ax.text(9.5, n + 0.58, "Band-1 boundary (10%)", fontsize=8.5, color=INK2,
-            ha="right")
-
     handles = [
         Line2D([], [], color=BLUE, lw=2, marker="o", ms=9, mfc=BLUE, mec="white",
-               label="2026 (re-plan in effect)"),
+               label="2026"),
         Line2D([], [], color=ORANGE, lw=2, marker="o", ms=9, mfc="white",
-               mec=ORANGE, mew=2, ls="none", label="2025 twin (no re-plan)"),
-        Patch(facecolor=WASH, edgecolor=BASE, label="Band 1: |change| <= 10%"),
+               mec=ORANGE, mew=2, ls="none", label="2025 (same specification)"),
     ]
-    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.0, 0.93),
-              fontsize=9, frameon=False, labelcolor=INK)
+    ax.legend(handles=handles, loc="lower left", fontsize=9, frameon=False,
+              labelcolor=INK)
 
-    fig.text(0.012, 0.965, "Measured response: 2026 re-plan vs the 2025 "
-             "no-re-plan twin", fontsize=13, color=INK)
-    fig.text(0.012, 0.925, "Star-slice DID, Jan-Oct 7-day windows; points + bars "
-             "= 95% cell-cluster CI", fontsize=9.5, color=INK2)
+    fig.text(0.012, 0.965, "v2 DID estimates are placebo comparisons", fontsize=13,
+             color=INK)
+    fig.text(0.012, 0.925, "No W/R service changed at these stations in 2025-26 "
+             "(analysis/service_continuity.py). Sep-Oct vs Jan-Aug monthly OD;\n"
+             "bars = the cell-clustered 95% CIs v2 reported, which understate "
+             "station-level uncertainty (viz/placebo_in_space.png).",
+             fontsize=9, color=INK2, va="top", linespacing=1.4)
     fig.text(0.012, 0.012,
-             "source: data/processed/latent_ml_v2_report.txt (v2 FINAL, 2026-12-01) - "
-             "86 St-N removal is the loss-side consistency arm",
+             "source: data/processed/latent_ml_v2_report.txt (v2 FINAL, 2026-12-01); "
+             "correction: PLAN section 8.12",
              fontsize=8, color=INK2)
-    fig.tight_layout(rect=(0, 0.03, 1, 0.90))
+    fig.tight_layout(rect=(0, 0.03, 1, 0.84))
     VIZ.mkdir(exist_ok=True)
     fig.savefig(VIZ / "v2_did_forest.png", dpi=DPI, facecolor="white")
     print("wrote viz/v2_did_forest.png", flush=True)
@@ -227,11 +223,11 @@ def welfare() -> None:
     notes = {
         "A": "baseline (today)",
         "B": "N adds 8 St; R/W keep it",
-        "C": "N local; R/W drop 8 St",
-        "D": "R/W headways x0.5",
-        "E": "8 St shuttle - exactly zero",
-        "F": "kill the R/W stop (Wolk)",
-        "G": "combined (N adds AND R/W drop)",
+        "C": "N local to Whitehall; R/W keep 8 St",
+        "D": "R/W headways x0.5 (no operating cost)",
+        "E": "NYU shuttle, as-is or 5-min",
+        "F": "R/W stop at 8 St removed (Wolk)",
+        "G": "N adds 8 St and R/W drop it",
     }
     fig, ax = plt.subplots(figsize=(9.4, 5.6))
     fig.patch.set_facecolor("white")
@@ -240,19 +236,9 @@ def welfare() -> None:
     ax.axvline(0, color=BASE, lw=1.2)
 
     for i, s in enumerate(order):
-        band1, bound = vals[s]
+        band1, _withdrawn_bound = vals[s]   # latent-inclusive bounds withdrawn (PLAN 8.12): not drawn
         y = len(order) - i
-        if bound is not None:
-            ax.add_patch(FancyBboxPatch(
-                (0, y - 0.42), bound, 0.34,
-                boxstyle="round,pad=0,rounding_size=0.04",
-                facecolor="none", edgecolor=OUTLINE, lw=1.4, ls=(0, (4, 2)),
-                zorder=3))
-            ax.text(bound + 0.6, y - 0.25, f"was +${bound:.1f}M latent-incl.",
-                    va="center", fontsize=8.5, color=INK2)
-            y_solid = y + 0.12
-        else:
-            y_solid = y
+        y_solid = y
         if abs(band1) < 1e-9:
             ax.text(0.6, y_solid, "$0", va="center", fontsize=9.5, color=INK,
                     fontweight="bold")
@@ -263,16 +249,12 @@ def welfare() -> None:
                     f"{band1:+.1f}", va="center",
                     ha="left" if band1 > 0 else "right",
                     fontsize=9.5, color=INK, fontweight="bold")
-        if s in ("B", "C"):
-            ax.text(band1 + (0.6 if band1 > 0 else -0.6), y_solid - 0.30,
-                    "served-only", va="center",
-                    ha="left" if band1 > 0 else "right", fontsize=8, color=INK2)
 
     labels = [f"{s}  -  {notes[s]}" for s in order]
     ax.set_yticks([len(order) - i for i in range(len(order))])
     ax.set_yticklabels(labels, fontsize=10, color=INK)
     ax.set_ylim(0.4, len(order) + 0.65)
-    ax.set_xlim(-14, 45)
+    ax.set_xlim(-14, 34)
     ax.set_xticks(range(-10, 35, 10))
     ax.set_xticklabels([f"${t}M" for t in range(-10, 35, 10)], fontsize=9, color=INK2)
     ax.tick_params(length=0)
@@ -281,23 +263,20 @@ def welfare() -> None:
     ax.spines["bottom"].set_color(BASE)
 
     handles = [
-        Patch(facecolor=BLUE, label="net gain (Band-1 ledger)"),
+        Patch(facecolor=BLUE, label="net gain"),
         Patch(facecolor=RED, label="net loss"),
-        Patch(facecolor="none", edgecolor=OUTLINE, lw=1.4, ls=(0, (4, 2)),
-              label="dropped latent-inclusive bound (f_new = 0.5)"),
     ]
-    ax.legend(handles=handles, loc="upper right", fontsize=9, frameon=False,
+    ax.legend(handles=handles, loc="lower right", fontsize=9, frameon=False,
               labelcolor=INK)
 
-    ax.set_title("Annual net rider welfare, scenarios A-G: the Band-1 ledger",
+    ax.set_title("Annual net welfare for existing riders, scenarios A-G (provisional)",
                  fontsize=13, color=INK, pad=16, loc="left")
-    ax.text(0, 1.015, "ctf, dwell 120 s, VoT $10/h; latent bounds dropped "
-            "(measured response <= 10%: Band 1)", fontsize=9.5, color=INK2,
+    ax.text(0, 1.015, "ctf, dwell 120 s, VoT $10/h; induced demand not estimated; "
+            "model fixes pending (README)", fontsize=9.5, color=INK2,
             transform=ax.transAxes)
     fig.text(0.012, 0.012,
-             "sources: reports/scenarios_report.txt + PLAN 8.9 canonicals - B/C/G "
-             "served-only = bound - latent stream (report annualization); "
-             "G captured-only reproduces the canonical +$3.4M",
+             "source: reports/scenarios_report.txt (annualized (5 x mean weekday + 2 x weekend)/7 "
+             "x 365); B/C/G exclude the withdrawn latent streams",
              fontsize=8, color=INK2)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
     fig.savefig(VIZ / "scenarios_welfare.png", dpi=DPI, facecolor="white")

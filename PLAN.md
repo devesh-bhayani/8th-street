@@ -1,5 +1,7 @@
 # 8th Street Stop — Research Project Plan
 
+> **⚠️ Correction (2026-12-04, §8.12):** the "mid-2026 Broadway re-plan" used as Act Two's natural experiment was **not a service change** — the MTA's published schedules show the same W/R service at every "treated" station in every month of 2025–2026, and the "44-stop W monster" is the W's long-standing rush-hour Brooklyn run. §8.11 / §8.11b and every "re-plan" statement below are superseded; the Band-1 verdict is withdrawn.
+
 > **The question:** The N train blows through 8th Street on the heart of the NYU campus even though there *is* a station there (8 St–NYU). Why — and can we use data, simulation, and ML to prove it *should* stop?
 >
 > **The frame:** This is a classic **access-vs-speed tradeoff** — the exact mirror image of Josh Wolk's viral "close the 3rd Ave L stop" analysis. He argued for *removing* a low-use stop to save time; we argue for *adding service* at a high-potential stop to serve a huge population.
@@ -460,6 +462,8 @@ Zero-crossings: **dw ≈ 80 s @ wp 2** · ≈ 42 s @ wp 1 (small gain +$752 at 5
 
 ## 8.11 Act Two, Part Two — latent-ML: measuring the mid-2026 re-plan's ridership response (2026-11-27/28)
 
+> ⚠️ **Superseded by §8.12** — the "re-plan" treated here was not a service change; the estimates in this section are placebo comparisons.
+
 **Headline (an honest bound, not a pin):** v1 of the latent-ML step — the owner-green-litted "L mirror then latent-ML" — is built and run. It measures the MTA's **mid-2026 Broadway re-plan** (the only genuine service change inside our 3-year OD window) via a difference-in-differences on **3 years of measured origin-destination data** (34 weekly chunks, 3,370 station-pair cells, 114,278 cell-weeks; the full 424-complex partner universe), across a 3-family model ladder (TWFE-OLS → gradient-boosting counterfactual → hierarchical Bayes). **The re-plan shows a small NEGATIVE-TO-NEUTRAL ridership response at 8 St / 14 St / Canal vs the untouched 6-line W 4 St control (−2% to −5% vs the control, depending on spec), and that effect CANNOT be attributed to the re-plan with confidence** — the 2024 placebo year (no re-plan) shows a point estimate of the same magnitude (the differential NYU-semester seasonality confound survives). The weekday/weekend split (stage 2) adds: a +13.8% weekend 2026 TE that is **also unattributable** (the 2025 Sep/Oct weekend placebo is +10.7% with no re-plan; the two placebo years disagree with each other = chunk-luck in the 2-day weekend sample). **What v1 CAN do: bound the seconder-order effect (it never exceeds the placebo magnitudes in either day class). What v1 CANNOT do: pin it — because by construction it is seconder-order** (the W was already all-local at 8 St/14 St/Canal pre-re-plan; what changed at those stops is trip times, the express 23/28/34 Herald-Sq detour, and the terminus mix — not the stop itself). That is exactly why the approved v2 star-slice exists: it measures the re-plan's **first-order add-service** response at the stops the re-plan actually changed (Court St, the 3rd Av/Sea Beach tail, the 5 Av/LEX corridor, the new Astoria arm) — the real-world empirical anchor for the 8st sim's assumed `f_new = 0.5`.
 
 **The dataset mechanism discovered (read before planning ANY future OD window):** the MTA OD datasets (28vm-gjqr + siblings) publish **ONE 7-day window per calendar month** — specifically the **first full Monday-anchored week** of the month — with a **~8-week publication lag**. A pull on 2026-10-17 sees data only through 08/03–09 (why the 2026 file ended 08/09 and why the 05/17 OD check was unrunnable); on 2026-11-28 the 09/07–13 + 10/05–11 chunks ARE published. Consequences: the "current month" is never in OD for ~2 months; a 3-year panel = 12+12+10 = **34 chunks**; the 2024/2025/2026 OD are **separate per-year dataset editions** (`jsu2-fbtj` / `y2qv-fytt` / `28vm-gjqr`) with independent publication schedules. The live probe 2026-11-27 found 2026-09 + 2026-10 chunks published → the extension pull (`od_2026_targets_ext_oadata.csv`, 761,354 rows / 14 dates, 50–59k rows/day — steady vs earlier months) completed and is in the v1 panel.
@@ -496,6 +500,8 @@ Residual R² ≈ 0.98 (cell FEs absorb levels; the TE is the within-cell residua
 
 ## 8.11b Sessions 44–45 (2026-11-30/12-01) — v2 FINAL: every file verified + frozen, the 2025 twins land, Band 1 locked
 
+> ⚠️ **Withdrawn by §8.12** — no W/R service changed at the B1–B5 stations, so the Band-1 verdict, the "detector validated" reading and "removals bite ~3× harder" do not hold. The data verification below stands.
+
 **Everything landed and verified.** (1) **star_r-2026 VERIFIED → FROZEN**: 20,617,104 rows, in-file month sums = deduped load (⇒ 0 exact dups), 10/10 months × 7 dates, no cliff; the file runs 314/47/64/106/83/96 rows short of the API `count(1)` in months 5–10 (Σ 710 = **0.0034%**) — read as Socrata **republish drift** (file frozen 11-29, probes 11-30). (2) **2025 twins COMPLETE + VERIFIED → FROZEN**: W 17,730,526 raw → **17,724,158** deduped (6,368 resume dups = 0.0359%); R 19,964,498 → **19,954,591** (9,907 = 0.0496%); **20/20 month-counts EXACT-to-API (0 rows / 0.0000% drift)**, 7 dates/month, no cliff; probes in `logs/count_check_{w,r}2025.out`. The state files' `done` values are again resume-remainders (gotcha #14 — the FILE is truth). R month-8 = exactly 1,999,000 in BOTH file and API — a verified coincidence, not truncation. (3) **v2 FINAL run** (12-01 13:43, 385 s): the 2025 sections filled, every spec converged (rounds 4/4; 2025 5/5), zero CONV-FLAGs → `data/processed/latent_ml_v2_report.txt` (the 2026-only report archived as `latent_ml_v2_report_2026only.txt`) + `latent_panel_v2_{w,r,pooled}.csv`. Probe environment note: under the bash sandbox the venv needed `SSL_CERT_FILE=$(certifi.where())` to satisfy TLS — venv python throughout (dictionary gotcha #17).
 
 **2026 vs 2025 side-by-side** (pct = expm1(TE), cell-cluster 95%; Δ = 2026 − 2025 in pp):
@@ -523,6 +529,43 @@ Residual R² ≈ 0.98 (cell FEs absorb levels; the TE is the within-cell residua
 2. **The 8 St analog (B1) stays locked in Band 1.** The main-spec B1 Δ is +1.0 pp — and it is IDENTICAL to the `fake_post` B1 pooled year-over-year gap (+2.6% vs +1.6% = +1.0 pp): the B1 2026-vs-2025 difference is indistinguishable from background year-over-year drift. Even the largest B1 sensitivities (+1.1%..+2.0% in 2026; Δ +2.3..+4.0 pp) sit FAR below the 10% band boundary — every B1/pooled reading lands Band 1 under the owner rule. **Consequence:** drop G's ~$31M latent bound → **G captured-only ≈ +$3.4M/yr** (G = N stops at 8st AND R/W drop it); **D stands intact at +$26.3M** (headway lever, no f_new); **B/C remain served-only losses** (daily ctf −$3,092 / −$8,578 — exact annuals per the §8.9 CTF report, do NOT hand-derive ×365); F unchanged at −$8.8M.
 
 **Delivered:** owner-facing report (Band-1 verdict first, G remap, detector framing, sharp question). Committed: `latent_ml_v2.py` + `od_2025_star_{w,r}.json` jobs + PLAN §8.11b + dictionary (all four star rows → VERIFIED + FROZEN, v2 FINAL known-good, gotcha #17).
+
+---
+
+## 8.12 Session 47 (2026-12-04) — Correction: the mid-2026 "re-plan" was a misidentification; the Band-1 verdict is withdrawn
+
+**Headline:** a review checked Act Two's premise in one consistent source and it fails. The W and R served every "treated" station in every month of 2025 and 2026 (through August, the last full month published); the W's rush-hour Brooklyn trips (the "44-stop monster") ran all along; the 45-stop R is the regular R. Act Two's v1, stage-2 and v2 estimates are therefore comparisons between stations whose W/R service did not change — placebo results. The Band-1 verdict (§8.11b) is withdrawn, and induced demand at 8 St is unmeasured.
+
+**The evidence** (`analysis/service_continuity.py`; snapshot `analysis/service_continuity_snapshot.csv`, retrieved 2026-12-04 from `q9nv-uegs` + `g8es-h7gb`; scheduled stops per day = monthly calls ÷ days in month):
+
+| station (v2 bucket) | route | 2025 | 2026 Jan–Jun | Jul 2026 | Aug 2026 |
+|---|---|---|---|---|---|
+| Times Sq-42 St (B1) | W | 130.1 | 127.9 | 132.7 | 88.5 |
+| 34 St-Herald Sq (B1) | W | 130.1 | 127.9 | 132.7 | 88.5 |
+| Lexington Av/59 St (B1) | W | 129.2 | 127.2 | 132.7 | 87.4 |
+| 57 St-7 Av (B2) | W | 130.1 | 127.9 | 132.7 | 88.5 |
+| Astoria-Ditmars Blvd (B3) | W | 129.1 | 127.2 | 132.7 | 86.9 |
+| 86 St, Sea Beach / Gravesend ("removed") | W | 2.8 | 2.0 | 2.1 | 1.8 |
+| Court St (B5) | R | 244.7 | 259.2 | 276.3 | 256.6 |
+| 4 Av-9 St (B4) | R | 249.0 | 259.7 | 261.4 | 259.2 |
+| 36 St (B4) | R | 263.8 | 267.9 | 277.7 | 265.0 |
+| Bay Ridge-95 St (B4) | R | 270.0 | 268.4 | 275.6 | 263.1 |
+
+Every station has service in all 20 full months; August 2026 has fewer W trips (a reduction, not an addition). The project's own Oct-2026 regular GTFS puts every weekday W/R trip on ONE `Weekday` calendar valid 2026-05-26 → 2026-10-31: W 187 trips = 182 × 23-stop Ditmars↔Whitehall + 2 × 35-stop (Bay Pkwy) + 3 × 44-stop (Gravesend–86 St); R 303 trips, 99% to Bay Ridge–95 St via Court St. The MTA entrances file pulled in Session 8 already listed "W" among the daytime routes of every B1/B2/B3 station and "R" at every B4/B5 station.
+
+**Root cause** (the same failure class as gotcha #12, the Q01 "Canal stop" once called a re-plan event): (1) the 2024–2026 Socrata pulls were summarized by dominant path (~98% of W trips Astoria↔Whitehall) while the Oct-2026 GTFS got a full route-variant census, so the W's ~3–5 daily Brooklyn trips looked new; (2) label errors filled the gap — there is one Astoria line (no east/west "arms"), the R's Brooklyn route is the 4th Av line, not Sea Beach (complex 38 = 86 St on the 4th Av line; 79 = 86 St on the Sea Beach line), and the R in the Borough Hall label (latent-ML gotcha #3) was always there; (3) the pre-period R was described two incompatible ways (§2: Forest Hills↔Bay Ridge; the `latent_ml_v2.py` docstring: "30-stop Forest Hills↔Whitehall") and never re-checked month by month in one source.
+
+**Also corrected — what an OD row is.** The MTA publishes each OD value as the estimated riders for that (origin, destination, hour, day of week) **averaged over the calendar month**; the seven "dates" per month are labels for the seven day-of-week averages, not a sampled week. "Chunk luck" was a misreading (weekend rows average all of the month's weekend days), and holidays and planned work are averaged into every month (e.g. the R's weekday suspension of Aug 24–28, 2026, reported in the news, sits inside the August averages the sens_aug spec used). Per-day sums and the weekday/weekend splits are numerically unaffected.
+
+**Placebo-in-space** (`analysis/placebo_in_space.py`; reuses `latent_ml_v2.twfe_fwl` and reproduces B1 pooled −1.00%, B5 pooled +4.88%, pooled W+R −0.73% exactly): with each of the 53 star-slice stations as a one-station fake treatment, the no-treatment "effects" have SD 5.0 pp (−12.3% … +12.5%; middle 95% −8.2% … +11.2%); the cell-clustered 95% CIs (median half-width ±1.4 pp) exclude zero for 81% of them, where a valid test would flag ~5%. Borough Hall ranks 11th of 53; 86 St Sea Beach is the lowest (−12.3% — a station-specific shock, not a W removal); random three-station groups span −5.2% … +6.5%, with B1's −1.0% inside. (§8.11b's "B5 pooled [+3.8..+5.7]" was the report's log-scale bounds written as percent; in percent the interval is +3.9% .. +5.9%.)
+
+**Withdrawn:** the Band-1 verdict and the "drop the latent bound because of a measurement" step; "detector validated" (Borough Hall); "already-served adds ≈ 0"; "removals bite ~3× harder" (86 St); the v1 / stage-2 "re-plan" readings. `latent_ml_v2.py` now reports the owner rule as not applicable (`TREATMENT_IS_SERVICE_CHANGE = False`) and flags its report as placebo comparisons; `src/viz/final_charts.py` relabels `viz/v2_did_forest.png` and draws the welfare ledger for existing riders only. The earlier latent bound itself (+6k boardings/day at f_new = 0.5) multiplied added N calls by per-call boardings — it is not a credible bound either; induced demand needs its own estimate.
+
+**Still stands:** the v2 code and the verification protocol (reusable for a real experiment, with station-level inference); Act One's walksheds and shuttle analysis; the L mirror (independent of the re-plan). The welfare ledger is provisional pending the fixes below.
+
+**Next (in order):** (1) simulation fixes from the review — the `_slowdown` formula/units bug (a→s only, added as `slow / 60.0`); one measured stop penalty for all routes; shared-frequency waits (or timetable routing) with waits weighted ~2×; operating cost and capacity for D. (2) Induced demand — an elasticity range applied to the modeled generalized-cost change, and/or a real natural experiment such as the permanent weekday F/M swap of 2025-12-08 (8 stations), with placebo-in-space inference; or a short NYU rider survey.
+
+*Learning thread:* check a claimed service change month by month in ONE source before building on it; a DID with a handful of treated stations needs station-level inference (placebo-in-space), not pair-clustered SEs; read the publisher's description of a dataset before inferring its sampling mechanism.
 
 ---
 
