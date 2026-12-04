@@ -6,7 +6,7 @@ run over the measured corridor + the 982,968-cell demand surface.
 This is the locked session-15/17 design, restated in PLAN 8.6 Next-1:
 ONE heavy pass per (day type) over the demand shapes, producing per-option
 cost-component values; every scenario then re-argmins and re-aggregates
-vectorized, and the assumption-space sweeps (dwell, walk penalty, p_campus,
+vectorized, and the assumption-space sweeps (stop penalty, walk penalty, p_campus,
 through scale, latent split, VoT, equity) are cheap re-computations.
 
 The scenario menu (2025 = baseline year; the data picks the winner)
@@ -28,8 +28,8 @@ The scenario menu (2025 = baseline year; the data picks the winner)
       holes) — a service EXPANSION, not the current bus.
   F   Wolk-style kill — the R and W no longer stop at 8 St-NYU. The 8 St
       station loses the local service its riders actually use; pass-through
-      R/W segments get the NEGATIVE inscost (removing the stop saves its
-      dwell + slowdown — the Wolk benefit side).
+      R/W segments get the NEGATIVE inscost (removing the stop saves one
+      stop penalty — the Wolk benefit side).
   G   B + F combined — "the 8 St stop moves to the N": the N stops at 8 St
       AND the R/W drop it. The coherent package answer to the lever question.
 
@@ -69,15 +69,22 @@ the split instead (per (a,b) segment, per dir):
     so dir-1 8 St segments have no measured sample) the counterfactual
     running is proxied by the REVERSE-direction same-block samples (the
     14 St<->8 St block is 0.67 min flat in both directions).
-  * inscost_X(a->b) = sum over every NEW stop s strictly BETWEEN a and b of
-      dwell_s + slowdown(a->b, s)
+  * inscost_X(a->b) = (number of NEW stops strictly BETWEEN a and b) x p
     where the span is MEASURED (fraction of local trips calling a,b that
-    pass s in between; a scheduled timetable makes the fraction ~0 or ~1),
-    dwell_s = the per-line planned-dwell median (8 St has 0% measured arr,
-    so the per-line N 120 s is the corridor-v2 synthesis level — swept
-    {20,50,90,120} s in run_scenarios) and
-    slowdown(a->b, s) = mean(local a->s->b split) - mean(limited a->b),
-    same endpoints, measured per direction (the choice.py docstring rule).
+    pass s in between; a scheduled timetable makes the fraction ~0 or ~1)
+    and p = ONE stop penalty (dwell + braking + acceleration), measured
+    from the published timetable by measure_stop_penalty(): the local R/W
+    vs the express N/Q dep->dep on the same Broadway block (34 St <-> 14 St,
+    two local stops between), weekday 06-22 h, halved. 2025 rep day:
+    ~0.72 min/stop (43 s). The same p prices an ADDED stop (B/C/G, N) and
+    a REMOVED stop (F/G, R/W). run_scenarios sweeps it.
+    (2026-12-04 fix: the session-15 rule was dwell + slowdown with dwell =
+    the per-line planned-dwell median at TIMEPOINT stations (N 120 s, R/W
+    60-90 s: holds at Canal/34 St/terminals, not a minor local stop) and
+    a slowdown that compared the local a->s half-leg with the limited
+    a->b whole leg (always negative) and then divided those minutes by 60
+    as if they were seconds - the slowdown term was ~-0.05 min and the
+    stop cost was the dwell alone.)
   * headway: every N now calls the new stops -> the effective wait there =
     the ALL-N headway, proxied by the N headway at 14 St (every N calls it;
     rep-day weekday: dir0 n=109 / dir1 n=111 gaps, E[wait] ~4.2/4.2 min).
@@ -96,10 +103,7 @@ F: the kill set = {(R|W, k): k an 8 St key} (the 8 St node + complex 16 —
   the only complexes at R21 in the entrances file); any option whose ride or
   wait touches a killed key is infeasible. Pass-through R/W segments
   (8 St strictly between a and b, tested on the measured R/W trips) get
-  base - (dwell_8st + slowdown_borrow); dwell per line (R 90/90 s, W 60/90 s
-  per the 2025 measured medians), slowdown BORROWED from the N
-  local-vs-limited 8 St figure (same BMT Broadway track — the choice.py
-  docstring rule).
+  base - p (the same measured stop penalty as B/C/G).
 E: an extra LAST-MILE option for campus riders and the Silver stream:
   alight C -> walk(C->hub) + shuttle wait + shuttle ride + walk(door),
   best = min(subway best, shuttle best). hub = 715 Broadway (walk matrix:
@@ -109,6 +113,24 @@ E: an extra LAST-MILE option for campus riders and the Silver stream:
   14 St entrances — the session-11 note). As-is is infeasible in the
   winter-break archetype (zero service) and brutal in summer (27-min hub
   wait); re-serviced = 5-min headways (E[wait] = 2.5) all season.
+
+Waits: the first-train strategy (2026-12-04)
+--------------------------------------------
+The option list is unchanged (choice.py's single-route options), but a
+rider facing several routes on ONE platform boards whichever comes first:
+the common-lines optimal strategy (Chriqui-Robillard 1975; Spiess-Florian
+1989), at the origin and again at the transfer node. With each route's
+measured wait w_r = E[H_r]/2 (= alpha*H_r, alpha 0.5) and onward cost c_r,
+lines are sorted by c_r and the attractive set is the prefix minimizing
+    E = (1 + sum c_r/w_r) / sum 1/w_r
+(the set's wait is 1/sum(1/w_r); route r carries the share
+(1/w_r)/sum(1/w_s)). One route alone gives exactly w + c, the old cost.
+"One platform" = the same GTFS base stop id at the key in the measured
+rep-day world (R20 = the BMT 14 St platforms N/Q/R/W share cross-
+platform; at Canal the R/W board at R23, the limited N/Q at Q01), per
+direction. strategy_cost() below is the per-shape reference;
+run_scenarios.best_costs vectorizes the same rule (self-tested against
+it). run_scenarios --waits single restores the per-option minimum.
 
 Caveats (inherited from corridor v2 / choice — all cancel in deltas unless
 noted)
@@ -238,11 +260,84 @@ def load_shuttle(variant: str) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# the stop penalty (measured once from the published timetable)               #
+# --------------------------------------------------------------------------- #
+STOP_BLOCKS = {  # block -> (north end, south end, the local stops between)
+    "34st-14st": ("34st", "14st", ("28st", "23st")),     # the estimate
+    "14st-canal": ("14st", "canal", ("8st", "prince")),  # cross-check
+}
+
+
+def measure_stop_penalty(corridor: Corridor, hours=range(6, 22)) -> dict:
+    """p = (local - express dep->dep) / (local stops between), from the
+    weekday rep-day world: the R/W (calling every local stop of the block)
+    vs the N/Q (calling none of them) over the SAME two stations, trips
+    departing the block's first station 06:00-21:59, per direction, then
+    averaged over the two directions. dep->dep on both sides, so each side
+    carries one dwell at the block's far station (cancels). The 34 St <->
+    14 St block is the estimate (same platforms R17/R20 for both
+    services); 14 St <-> Canal is reported as a cross-check only (the N/Q
+    use the separate Q01 bridge platform there). Result in minutes."""
+    cached = getattr(corridor, "_stop_penalty", None)
+    if cached is not None:
+        return cached
+    enc = corridor._enc
+
+    def block(day, rts, d, a, b, mids, local):
+        vals = []
+        for rt in rts:
+            km = corridor._keymat(day, rt, d)
+            if km["n"] == 0:
+                continue
+            e, idx, kmax = km["enc"], np.arange(km["kmax"]), km["kmax"]
+            pa, pb = e == enc(("N", a)), e == enc(("N", b))
+            posa = np.where(pa, idx[None, :], kmax).min(axis=1)
+            posb = np.where(pb, idx[None, :], kmax).min(axis=1)
+            ok = pa.any(axis=1) & pb.any(axis=1) & (posa < posb)
+            calls = [(e == enc(("N", m))).any(axis=1) for m in mids]
+            ok &= np.logical_and.reduce(calls) if local else \
+                ~np.logical_or.reduce(calls)
+            ii = np.where(ok)[0]
+            da = km["dep"][ii, posa[ok]]
+            db = km["dep"][ii, posb[ok]]
+            keep = np.isfinite(da) & np.isfinite(db) & \
+                np.isin((da % 1440) // 60, list(hours))
+            vals.append((db - da)[keep])
+        v = np.concatenate(vals) if vals else np.array([])
+        return float(v.mean()) if len(v) else None, int(len(v))
+
+    out = {"method": ("(R/W local - N/Q express) dep->dep / local stops "
+                      "between, weekday rep day, departures 06:00-21:59, "
+                      "mean of the two directions"), "blocks": {}}
+    for name, (north, south, mids) in STOP_BLOCKS.items():
+        per_dir = {}
+        for d in (0, 1):  # dir 1 = southbound
+            a, b = (north, south) if d == 1 else (south, north)
+            loc, n_loc = block("weekday", ("R", "W"), d, a, b, mids, True)
+            exp, n_exp = block("weekday", ("N", "Q"), d, a, b, mids, False)
+            per_dir[f"dir{d}"] = dict(
+                local_min=None if loc is None else round(loc, 4), n_local=n_loc,
+                express_min=None if exp is None else round(exp, 4), n_express=n_exp,
+                p_min=(None if loc is None or exp is None
+                       else round((loc - exp) / len(mids), 4)))
+        ps = [v["p_min"] for v in per_dir.values() if v["p_min"] is not None]
+        out["blocks"][name] = dict(per_dir=per_dir,
+                                   p_min=round(float(np.mean(ps)), 4) if ps else None)
+    p = out["blocks"]["34st-14st"]["p_min"]
+    if p is None or not (0.2 <= p <= 3.0):
+        raise RuntimeError(f"stop penalty measurement failed or implausible: {p}")
+    out["p_min"] = p
+    out["p_s"] = round(p * 60.0, 1)
+    corridor._stop_penalty = out
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # the scenario layer: one per (day type)                                       #
 # --------------------------------------------------------------------------- #
 class ScenarioLayer:
     """All scenario-adjusted primitives for ONE day type, measured from the
-    corridor world. Tables are precomputed per (scenario, dwell) so the
+    corridor world. Tables are precomputed per (scenario, stop penalty) so the
     per-shape option pass is pure dict lookups."""
 
     def __init__(self, corridor: Corridor, day_type: str, verbose: bool = True,
@@ -279,8 +374,29 @@ class ScenarioLayer:
             h = self.base._head.get(("N", d), {}).get(self._E(("N", "14st")))
             self.hw_newstop[d] = (float(np.mean(h)) / 2.0
                                    if h is not None and len(h) else None)
-        # per-line per-direction planned-dwell medians (seconds)
+        # per-line per-direction planned-dwell medians at TIMEPOINT stations
+        # (seconds) - provenance only since 2026-12-04 (it was the old
+        # default stop cost; see measure_stop_penalty)
         self.dwell_line = self._load_dwell_lines()
+        # ONE measured stop penalty (dwell + braking + acceleration), min
+        self.stop_pen = measure_stop_penalty(corridor)
+        # platform labels for the first-train strategy: (route, key) -> the
+        # base stop id the route calls MOST at that key on this day type's
+        # rep day(s); a route the world never shows there (the N at Hall St
+        # under C) inherits the stop of its trunk mates (routes it shares
+        # a base stop with anywhere) at that key
+        rks = {(rt, k): cnt for (dt, rt, k), cnt in
+               getattr(corridor, "route_key_stops", {}).items() if dt == day_type}
+        self._rks = rks
+        stop_routes = {}
+        for (rt, k), cnt in rks.items():
+            for s in cnt:
+                stop_routes.setdefault(s, set()).add(rt)
+        self._mates = {}
+        for rts in stop_routes.values():
+            for rt in rts:
+                self._mates.setdefault(rt, set()).update(rts)
+        self._plat_label, self._plat_code = {}, {}
         self.n8_rebaseline = {}
         # measured N segment split (limited vs local) per dir, then the
         # session-33 night-bias rebaseline on the 8st/prince-endpoint
@@ -619,18 +735,84 @@ class ScenarioLayer:
         vals = vals[np.isfinite(vals) & (vals > -5)]
         return float(vals.mean()) if len(vals) else None
 
-    def _slowdown(self, d: int, a_enc: str, b_enc: str, s_enc: str) -> float | None:
-        """slowdown(a->b via s) = mean(local a->s->b split) - mean(limited
-        a->b), same endpoints, per the choice.py docstring."""
-        km = self.c._keymat(self.dt, "N", d)
-        if km["n"] == 0:
-            return None
-        is_loc = (km["enc"] == self._E(("N", "8st"))).any(axis=1)
-        ms = self._seg_mean(d, a_enc, s_enc, only=is_loc)
-        mb = self._seg_mean(d, a_enc, b_enc, only=~is_loc)
-        if ms is None or mb is None:
-            return None
-        return ms - mb
+    # ------------------------------------------- first-train (common lines)
+    def plat_label(self, rt: str, key_enc: str) -> str:
+        """The base stop id route rt boards from at key (see __init__)."""
+        lab = self._plat_label.get((rt, key_enc))
+        if lab is not None:
+            return lab
+        cnt = self._rks.get((rt, key_enc))
+        if not cnt:  # trunk-mate inheritance (the N at Hall St under C)
+            cnt = {}
+            for m in self._mates.get(rt, ()):
+                for s, n in self._rks.get((m, key_enc), {}).items():
+                    cnt[s] = cnt.get(s, 0) + n
+        lab = (max(sorted(cnt), key=lambda s: cnt[s]) if cnt
+               else f"solo:{rt}")  # no evidence -> its own platform
+        self._plat_label[(rt, key_enc)] = lab
+        return lab
+
+    def plat_code(self, rt: str, key_enc: str) -> int:
+        lab = self.plat_label(rt, key_enc)
+        return self._plat_code.setdefault(lab, len(self._plat_code))
+
+    @staticmethod
+    def common_lines(lines, kw: float = 1.0) -> float:
+        """Optimal attractive set over [(w, c), ...] (w > 0): lines sorted by
+        (c, w); E = min over prefixes of (kw + sum c/w) / sum 1/w, kw = the
+        weight on waiting time (1 = valued like riding)."""
+        S = T = 0.0
+        best = np.inf
+        for w, c in sorted(lines, key=lambda t: (t[1], t[0])):
+            S += 1.0 / w
+            T += c / w
+            best = min(best, (kw + T) / S)
+        return best
+
+    def strategy_cost(self, opts: list, o_key, wp: float,
+                      kw: float = 1.0) -> float:
+        """Expected cost of the first-train strategy over options() output
+        (the per-shape reference for run_scenarios.best_costs; o/d walks
+        must be 0 in opts, as in the option pass). Stage 1, transfer node:
+        after alighting r1 at a node, board the first attractive r2 of one
+        platform there (onward cost wp*tpen + s2; a zero wait - staying on
+        board, or choice.py's sparse-node w2 = 0 - is a lone line). Stage
+        2, continuation of r1 = min(direct ride, ride to a node + stage 1).
+        Stage 3, origin: board the first attractive r1 of one platform
+        (per direction). Best platform wins."""
+        if not opts:
+            return np.inf
+        ok = self._E(o_key)
+        cont, w1_of, stage1 = {}, {}, {}
+        for o in opts:
+            k1 = (o["r1"], o["dir"])
+            w1_of[k1] = o["w1"]
+            if o["kind"] == 0:
+                cont[k1] = min(cont.get(k1, np.inf), o["s1"])
+                continue
+            w2 = o["w2"] if o["r1"] != o["r2"] else 0.0
+            c2 = wp * o["tpen"] + o["s2"]
+            if w2 <= 0.0:
+                cont[k1] = min(cont.get(k1, np.inf), o["s1"] + c2)
+                continue
+            g = (k1, o["node"],
+                 self.plat_code(o["r2"], self._E(("N", o["node"]))))
+            ent = stage1.setdefault(g, [o["s1"], []])
+            ent[1].append((w2, c2))
+        for (k1, _node, _p), (s1, lines) in stage1.items():
+            cont[k1] = min(cont.get(k1, np.inf),
+                           s1 + self.common_lines(lines, kw))
+        best = np.inf
+        groups = {}
+        for (r1, d), c in cont.items():
+            w1 = w1_of[(r1, d)]
+            if w1 <= 0.0:
+                best = min(best, c)
+                continue
+            groups.setdefault((self.plat_code(r1, ok), d), []).append((w1, c))
+        for lines in groups.values():
+            best = min(best, self.common_lines(lines, kw))
+        return best
 
     def _station_of_key(self, key_enc: str):
         if key_enc.startswith("N:"):
@@ -638,23 +820,24 @@ class ScenarioLayer:
         return self._complex_station_map.get(key_enc.split(":", 1)[1])
 
     # --------------------------------------------------- precomputed scenario tables
-    def tables(self, scen: str, dwell: float | None = None) -> dict:
-        """Per-(scenario, dwell) memoized adjustment tables:
+    def tables(self, scen: str, stop_s: float | None = None) -> dict:
+        """Per-(scenario, stop penalty) memoized adjustment tables:
           n_ride:   {d: {(a,b): m_X or None}}            — B/C/G N segments
           rw_ride: {(rt,d,a,b): m_X or None}            — F/G R/W segments
           hw_ov:   {(rt,key,d): wait}                   — B/C new-stop keys
           hw_kill: {(rt,key)}                           — F/G
+        stop_s = the per-stop penalty in SECONDS (None -> the measured p).
         None entries for the scenario's inactive families (A, D, E)."""
-        key = (scen, None if dwell is None else round(float(dwell), 4))
+        key = (scen, None if stop_s is None else round(float(stop_s), 4))
         if key in self._tables:
             return self._tables[key]
         spec = SCENARIOS[scen]
         tab = dict(n_ride={0: {}, 1: {}}, rw_ride={}, hw_ov={}, hw_kill=set())
+        p_min = (self.stop_pen["p_min"] if stop_s is None
+                 else float(stop_s) / 60.0)
 
         if spec["new_N_stops"]:
             for d in (0, 1):
-                dw_min = (dwell if dwell is not None
-                          else self.dwell_line[("N", d)]) / 60.0
                 for (a, b), seg in self.n_seg[d].items():
                     m_base = seg["m_base"]
                     f_l = seg["f_l"]
@@ -679,10 +862,7 @@ class ScenarioLayer:
                             else seg["m_l"])
                         continue
                     span = self._span_newstops(d, a, b, spec["new_N_stops"])
-                    ins = 0.0
-                    for s in span:
-                        slow = self._slowdown(d, a, b, self._E(("N", s)))
-                        ins += dw_min + (0.0 if slow is None else slow / 60.0)
+                    ins = len(span) * p_min  # one stop penalty per new stop
                     tab["n_ride"][d][(a, b)] = m_base + f_l * ins
             # headway overrides: every key at a newly-served station, both
             # dirs, even where the measured world had no gap there (dir-1 8 St)
@@ -700,8 +880,6 @@ class ScenarioLayer:
             for rt in ("R", "W"):
                 for d in (0, 1):
                     reach = self.base._reach.get((rt, d), {})
-                    dw_min = (dwell if dwell is not None
-                              else self.dwell_line[(rt, d)]) / 60.0
                     km = self.c._keymat(self.dt, rt, d)
                     if km["n"] == 0:
                         continue
@@ -736,9 +914,8 @@ class ScenarioLayer:
                             inspan = np.isfinite(p8_i) & (p8_i > lo) & (p8_i < hi)
                             if inspan.mean() < 0.5:
                                 continue
-                            slow = self._slowdown(d, a, b, e8)
-                            tab["rw_ride"][(rt, d, a, b)] = (
-                                base[1] - (dw_min + (0.0 if slow is None else slow / 60.0)))
+                            # the 8 St call is gone: one stop penalty saved
+                            tab["rw_ride"][(rt, d, a, b)] = base[1] - p_min
         self._tables[key] = tab
         return tab
 
@@ -791,10 +968,10 @@ class ScenarioLayer:
             w *= spec["hw_mult"][rt]
         return w
 
-    def hooks(self, scen: str, dwell: float | None = None) -> Hooks:
+    def hooks(self, scen: str, stop_s: float | None = None) -> Hooks:
         """A real choice.py Hooks instance implementing this scenario — for
         the run_scenarios self-test and the Monte-Carlo showcase pass."""
-        tab = self.tables(scen, dwell)
+        tab = self.tables(scen, stop_s)
         ride_delta = {}
         for d in (0, 1):
             for (a, b), v in tab["n_ride"][d].items():

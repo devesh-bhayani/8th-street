@@ -1,24 +1,26 @@
 #!/usr/bin/env python
-"""Publication charts for the final 8 St go/no-go (Band-1 ledger).
+"""Charts for the 8 St case (corrected 2026-12-04, PLAN sections 8.12-8.13).
 
 Reads:
   data/processed/latent_ml_v2_report.txt   (v2 star-slice DID, 2026 vs 2025 twin)
-  reports/scenarios_report.txt             (Phase-4 scenario run; latent $/day streams)
+  reports/scenarios_report.txt             (Phase-4 scenario run: headline rows + the
+                                           net-of-operating-cost table, 2026-12-04)
 
 Writes (high-DPI PNGs):
-  viz/v2_did_forest.png       2026 vs 2025 DID forest, Band-1 +/-10% threshold band
-  viz/scenarios_welfare.png   annual net welfare A-G; G captured-only +$3.4M vs the
-                              dropped ~$31M latent-inclusive bound (B/C the same story:
-                              their whole positive is the dropped latent carrier)
+  viz/v2_did_forest.png       the v2 DID estimates, labelled as what they are: placebo
+                              comparisons (no W/R service changed at these stations -
+                              analysis/service_continuity.py); no decision band
+  viz/scenarios_welfare.png   annual value A-G for EXISTING riders (bars) and net of
+                              operating cost (diamonds); the withdrawn latent streams are
+                              not drawn
 
 Palette: dataviz reference palette (light surface). Forest series: slot-1 blue (2026,
 direct-labeled) / slot-2 orange (2025 twin, hollow markers - shape carries identity,
 the orange sub-3:1 contrast WARN is relieved by labels + the README table view).
-Welfare bars: diverging pair blue(+)/red(-); dropped bounds = neutral gray outline.
-Canonical annual verdict values are the PLAN section 8.9 table (ctf, VoT $10/h);
-B/C served-only = bound - latent stream, annualized by the report's own rule
-(5*mean(wd) + 2*we)/7 x 365. G's derived captured-only is ASSERTED to reproduce
-the canonical +$3.4M (guard against a parsing drift).
+Welfare bars: diverging pair blue(+)/red(-), net of operating cost = ink diamonds
+(off-scale nets drawn as an edge arrow with the number). Values are parsed from the
+report's headline rows (existing riders, annualized (5*mean(wd) + 2*we)/7 x 365) and its
+NET OF OPERATING COST table (PLAN section 8.13).
 
 Run: ./.venv/bin/python src/viz/final_charts.py
 """
@@ -34,7 +36,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, Patch
+from matplotlib.patches import Patch
 from matplotlib.lines import Line2D
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,23 +53,6 @@ INK = "#191919"
 INK2 = "#666666"
 GRID = "#e7e7e7"
 BASE = "#c2c2c2"
-WASH = "#efefef"     # neutral Band-1 context wash
-OUTLINE = "#8a8a8a"  # dropped latent bound (neutral, outlined only)
-
-# ---- canonical annual verdicts (PLAN section 8.9, $M/yr, ctf, VoT $10/h) ----
-CANON = {  # scenario -> (band1_value, latent_inclusive_bound or None)
-    "A": (0.0, None),
-    "B": (None, 25.4),   # served-only derived at runtime
-    "C": (None, 24.2),   # served-only derived at runtime
-    "D": (26.3, None),   # direct only - never carried latent
-    "E": (0.0, None),    # E_as and E_rs both exactly zero
-    "F": (-8.8, None),
-    "G": (None, 31.0),   # captured-only derived; canonical +3.4 asserted
-}
-ARCHETYPES = ("sem_wd", "break_wd", "summer_wd", "weekend")
-WD = {"sem_wd", "break_wd", "summer_wd"}
-G_CANON_CAPTURED = 3.4  # PLAN 8.9 "captured-only +$3.4M"
-
 
 def expm1_pct(x: float) -> float:
     return (pow(2.718281828459045, x) - 1.0) * 100.0
@@ -80,14 +65,15 @@ TE_RE = re.compile(
     r" cell-cluster 95% (?P<lo>[+-]?[\d.]+)\.\.(?P<hi>[+-]?[\d.]+)\)")
 SEC_RE = re.compile(r"^SECTION (\w+)")
 
-# (section, report label, plot label)
+# (section, report label, plot label) - plot labels say what the stations are, not the
+# withdrawn re-plan reading (PLAN 8.12)
 ARMS = [
     ("W", "B1 mid-corridor adds = THE 8st analog",
-     "B1 adds at ALREADY-SERVED stops (8 St analog)\nmidtown W-side"),
-    ("POOL", "B1 mid-corridor adds = THE 8st analog", "B1 pooled W+R"),
-    ("R", "B4 R tail (16 stops)", "B4 R tail (16 stops)"),
-    ("R", "B5 pure add (Borough Hall)", "B5 Borough Hall\npure add"),
-    ("W", "W-removed arm (79, consistency)", "86 St-N (W) service REMOVED"),
+     "Midtown W stops (B1)\nW-side panel"),
+    ("POOL", "B1 mid-corridor adds = THE 8st analog", "Midtown W stops (B1)\npooled W+R panel"),
+    ("R", "B4 R tail (16 stops)", "R stops in Brooklyn (B4)"),
+    ("R", "B5 pure add (Borough Hall)", "Borough Hall / Court St (B5)"),
+    ("W", "W-removed arm (79, consistency)", "86 St, Sea Beach line"),
 ]
 
 
@@ -124,9 +110,6 @@ def forest() -> None:
     fig, ax = plt.subplots(figsize=(8.6, 5.6))
     fig.patch.set_facecolor("white")
     n = len(rows)
-    ax.axvspan(-10, 10, color=WASH, zorder=0)
-    for x in (-10, 10):
-        ax.axvline(x, color=INK2, lw=1.2, ls=(0, (5, 4)), zorder=1)
     ax.axvline(0, color=BASE, lw=1.2, zorder=1)
     ax.xaxis.grid(True, color=GRID, lw=0.8, zorder=0)
     ax.set_axisbelow(True)
@@ -163,141 +146,169 @@ def forest() -> None:
         ax.spines[spine].set_visible(False)
     ax.spines["bottom"].set_color(BASE)
 
-    ax.text(9.5, n + 0.58, "Band-1 boundary (10%)", fontsize=8.5, color=INK2,
-            ha="right")
-
     handles = [
         Line2D([], [], color=BLUE, lw=2, marker="o", ms=9, mfc=BLUE, mec="white",
-               label="2026 (re-plan in effect)"),
+               label="2026"),
         Line2D([], [], color=ORANGE, lw=2, marker="o", ms=9, mfc="white",
-               mec=ORANGE, mew=2, ls="none", label="2025 twin (no re-plan)"),
-        Patch(facecolor=WASH, edgecolor=BASE, label="Band 1: |change| <= 10%"),
+               mec=ORANGE, mew=2, ls="none", label="2025 (same specification)"),
     ]
-    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.0, 0.93),
-              fontsize=9, frameon=False, labelcolor=INK)
+    ax.legend(handles=handles, loc="lower left", fontsize=9, frameon=False,
+              labelcolor=INK)
 
-    fig.text(0.012, 0.965, "Measured response: 2026 re-plan vs the 2025 "
-             "no-re-plan twin", fontsize=13, color=INK)
-    fig.text(0.012, 0.925, "Star-slice DID, Jan-Oct 7-day windows; points + bars "
-             "= 95% cell-cluster CI", fontsize=9.5, color=INK2)
+    fig.text(0.012, 0.965, "v2 DID estimates are placebo comparisons", fontsize=13,
+             color=INK)
+    fig.text(0.012, 0.925, "No W/R service changed at these stations in 2025-26 "
+             "(analysis/service_continuity.py). Sep-Oct vs Jan-Aug monthly OD;\n"
+             "bars = the cell-clustered 95% CIs v2 reported, which understate "
+             "station-level uncertainty (viz/placebo_in_space.png).",
+             fontsize=9, color=INK2, va="top", linespacing=1.4)
     fig.text(0.012, 0.012,
-             "source: data/processed/latent_ml_v2_report.txt (v2 FINAL, 2026-12-01) - "
-             "86 St-N removal is the loss-side consistency arm",
+             "source: data/processed/latent_ml_v2_report.txt (v2 FINAL, 2026-12-01); "
+             "correction: PLAN section 8.12",
              fontsize=8, color=INK2)
-    fig.tight_layout(rect=(0, 0.03, 1, 0.90))
+    fig.tight_layout(rect=(0, 0.03, 1, 0.84))
     VIZ.mkdir(exist_ok=True)
     fig.savefig(VIZ / "v2_did_forest.png", dpi=DPI, facecolor="white")
     print("wrote viz/v2_did_forest.png", flush=True)
 
 
 # ---- scenarios welfare ------------------------------------------------------
-SCEN_RE = re.compile(
+HEAD_RE = re.compile(
     r"^\s+(?P<scen>[A-G](?:_as|_rs)?)\s+(?P<arch>\w+)\s+(?P<dmin>-?\d+)\s+"
-    r"(?P<usd>-?\d+)\s+(?P<stu>-?\d+)\s+(?P<lat>-?\d+)\s+(?P<ann>-?\d+)")
+    r"(?P<usd>-?\d+)\s+(?P<stu>-?\d+)\s+(?P<lat>-?\d+)\s+(?P<ann>-?\d+)$")
+NET_RE = re.compile(
+    r"^\s+(?P<scen>[A-G](?:_as|_rs)?)\s+(?P<riders>-?[\d.]+)\s+(?P<carh>-?\d+)\s+"
+    r"(?P<op>-?[\d.]+)\s+(?P<net>-?[\d.]+)\s+(?P<be>\S+)$")
+ANNUAL_W = {"sem_wd": 5 / 7 / 3, "break_wd": 5 / 7 / 3, "summer_wd": 5 / 7 / 3,
+            "weekend": 2 / 7}
 
 
-def parse_latent_streams() -> dict:
-    """scenario -> latent $/day per archetype (annualized with the report rule)."""
-    streams, raw = {}, {}
-    for line in SCEN_REPORT.read_text().splitlines():
-        m = SCEN_RE.match(line)
-        if m and m.group("arch") in ARCHETYPES:
-            raw.setdefault(m.group("scen"), {})[m.group("arch")] = int(m.group("lat"))
-    for scen in ("B", "C", "G"):
-        d = raw.get(scen)
-        if not d or set(d) != set(ARCHETYPES):
-            sys.exit(f"FATAL: latent stream rows missing for {scen}")
-        wd_mean = sum(d[a] for a in WD if True) / 3.0
-        streams[scen] = wd_mean * (5 / 7) * 365 / 1e6  # $M/yr
-    return streams
+def parse_scenarios() -> tuple:
+    """-> ({scen: riders $M/yr}, {scen: (op $M/yr, net $M/yr, break-even)},
+    stop penalty s, VoT). Riders = existing riders only (the latent streams
+    are not used: PLAN 8.12), annualized (5 x mean weekday + 2 x weekend)/7 x 365."""
+    lines = SCEN_REPORT.read_text().splitlines()
+    usd, net, stop_s, vot, section = {}, {}, None, None, None
+    for line in lines:
+        if line.startswith("HEADLINE WELFARE"):
+            section = "head"
+            m = re.search(r"stop penalty ([\d.]+) s", line)
+            stop_s = float(m.group(1)) if m else None
+            m = re.search(r"VoT \$([\d.]+)/h", line)
+            vot = float(m.group(1)) if m else None
+            continue
+        if line.startswith("NET OF OPERATING COST"):
+            section = "net"
+            continue
+        if not line.strip():
+            if section == "head" and usd:
+                section = None
+            continue
+        if section == "head":
+            m = HEAD_RE.match(line)
+            if m:
+                usd.setdefault(m.group("scen"), {})[m.group("arch")] = int(m.group("usd"))
+        elif section == "net":
+            m = NET_RE.match(line)
+            if m:
+                net[m.group("scen")] = (float(m.group("op")), float(m.group("net")),
+                                        m.group("be"))
+    if stop_s is None or not usd or not net:
+        sys.exit("FATAL: scenarios_report.txt lacks the 2026-12-04 sections "
+                 "(stop penalty / headline / net of operating cost) - rerun "
+                 "src/simulation/run_scenarios.py")
+    riders = {}
+    for scen, d in usd.items():
+        if set(d) != set(ANNUAL_W):
+            sys.exit(f"FATAL: headline rows missing for {scen}")
+        riders[scen] = sum(d[a] * ANNUAL_W[a] for a in ANNUAL_W) * 365 / 1e6
+    return riders, net, stop_s, vot
+
+
+def money(v: float, nd: int = 1) -> str:
+    """+$1.5M / \u2212$7.8M (a real minus sign)."""
+    return f"{'+' if v > 0 else '\u2212' if v < 0 else ''}${abs(v):,.{nd}f}M"
 
 
 def welfare() -> None:
-    lat = parse_latent_streams()
-    vals = dict(CANON)
-    for s in ("B", "C", "G"):
-        vals[s] = (round(CANON[s][1] - lat[s], 1), CANON[s][1])
-    # parse-drift guard: derived G captured-only must reproduce the canonical
-    # +$3.4M (PLAN 8.9); the PLOT then uses the canonical value, not the derived.
-    assert abs(vals["G"][0] - G_CANON_CAPTURED) <= 0.25, \
-        f"G captured-only derived {vals['G'][0]} != canonical {G_CANON_CAPTURED}"
-    vals["G"] = (G_CANON_CAPTURED, CANON["G"][1])
-
+    riders, net, stop_s, vot = parse_scenarios()
+    # E_as and E_rs are both exactly zero: one row
+    for k in ("E_as", "E_rs"):
+        if abs(riders.get(k, 0.0)) > 0.05:
+            sys.exit(f"FATAL: {k} is no longer zero - give E two rows")
+    riders["E"], net["E"] = 0.0, (0.0, 0.0, "--")
     order = ["A", "B", "C", "D", "E", "F", "G"]
     notes = {
         "A": "baseline (today)",
         "B": "N adds 8 St; R/W keep it",
-        "C": "N local; R/W drop 8 St",
-        "D": "R/W headways x0.5",
-        "E": "8 St shuttle - exactly zero",
-        "F": "kill the R/W stop (Wolk)",
-        "G": "combined (N adds AND R/W drop)",
+        "C": "N local to Whitehall; R/W keep 8 St",
+        "D": "R/W trains twice as often",
+        "E": "NYU shuttle, as-is or every 5 min",
+        "F": "R/W stop at 8 St removed (Wolk)",
+        "G": "N adds 8 St and R/W drop it",
     }
-    fig, ax = plt.subplots(figsize=(9.4, 5.6))
+    vals = [riders[s] for s in order]
+    nets = [net[s][1] for s in order]
+    span = max(abs(v) for v in vals + [n for n in nets if abs(n) < 60])
+    lim = max(4.0, 1.3 * span)
+    fig, ax = plt.subplots(figsize=(9.6, 5.8))
     fig.patch.set_facecolor("white")
     ax.xaxis.grid(True, color=GRID, lw=0.8)
     ax.set_axisbelow(True)
     ax.axvline(0, color=BASE, lw=1.2)
-
     for i, s in enumerate(order):
-        band1, bound = vals[s]
         y = len(order) - i
-        if bound is not None:
-            ax.add_patch(FancyBboxPatch(
-                (0, y - 0.42), bound, 0.34,
-                boxstyle="round,pad=0,rounding_size=0.04",
-                facecolor="none", edgecolor=OUTLINE, lw=1.4, ls=(0, (4, 2)),
-                zorder=3))
-            ax.text(bound + 0.6, y - 0.25, f"was +${bound:.1f}M latent-incl.",
-                    va="center", fontsize=8.5, color=INK2)
-            y_solid = y + 0.12
-        else:
-            y_solid = y
-        if abs(band1) < 1e-9:
-            ax.text(0.6, y_solid, "$0", va="center", fontsize=9.5, color=INK,
-                    fontweight="bold")
-        else:
-            color = BLUE if band1 > 0 else RED
-            ax.barh(y_solid, band1, height=0.34, color=color, zorder=3)
-            ax.text(band1 + (0.6 if band1 > 0 else -0.6), y_solid,
-                    f"{band1:+.1f}", va="center",
-                    ha="left" if band1 > 0 else "right",
-                    fontsize=9.5, color=INK, fontweight="bold")
-        if s in ("B", "C"):
-            ax.text(band1 + (0.6 if band1 > 0 else -0.6), y_solid - 0.30,
-                    "served-only", va="center",
-                    ha="left" if band1 > 0 else "right", fontsize=8, color=INK2)
-
-    labels = [f"{s}  -  {notes[s]}" for s in order]
+        v, (op, nv, be) = riders[s], net[s]
+        if abs(v) >= 0.05:
+            ax.barh(y, v, height=0.36, color=BLUE if v > 0 else RED, zorder=3)
+        ax.text(v + (0.012 * lim if v >= 0 else -0.012 * lim), y + 0.30,
+                money(v) if abs(v) >= 0.05 else "$0", va="center",
+                ha="left" if v >= 0 else "right", fontsize=9, color=INK,
+                fontweight="bold")
+        if abs(op) < 0.05:
+            continue
+        if abs(nv) <= lim:  # net of operating cost: the diamond
+            ax.plot([nv], [y], marker="D", ms=8, mfc=INK, mec="white", mew=1.5,
+                    zorder=5)
+            ax.text(nv, y - 0.36, f"net {money(nv)}", va="center", ha="center",
+                    fontsize=8.5, color=INK2)
+        else:  # off scale (D): arrow at the edge + the number
+            edge = -lim if nv < 0 else lim
+            ax.annotate("", xy=(edge, y), xytext=(edge + (0.16 if nv < 0 else -0.16) * lim, y),
+                        arrowprops=dict(arrowstyle="-|>", color=INK, lw=1.6),
+                        zorder=5)
+            ax.text(edge + (0.18 if nv < 0 else -0.18) * lim, y - 0.36,
+                    f"net {money(nv, 0)} (operating cost ${op:,.0f}M/yr)",
+                    va="center", ha="left" if nv < 0 else "right",
+                    fontsize=8.5, color=INK, parse_math=False)
     ax.set_yticks([len(order) - i for i in range(len(order))])
-    ax.set_yticklabels(labels, fontsize=10, color=INK)
-    ax.set_ylim(0.4, len(order) + 0.65)
-    ax.set_xlim(-14, 45)
-    ax.set_xticks(range(-10, 35, 10))
-    ax.set_xticklabels([f"${t}M" for t in range(-10, 35, 10)], fontsize=9, color=INK2)
+    ax.set_yticklabels([f"{s}  -  {notes[s]}" for s in order], fontsize=10, color=INK)
+    ax.set_ylim(0.4, len(order) + 0.7)
+    ax.set_xlim(-lim, lim)
+    ticks = [t for t in range(-int(lim), int(lim) + 1) if t % (5 if lim > 12 else 2) == 0]
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([money(t, 0) if t else "$0" for t in ticks], fontsize=9,
+                       color=INK2)
     ax.tick_params(length=0)
     for spine in ("top", "right", "left"):
         ax.spines[spine].set_visible(False)
     ax.spines["bottom"].set_color(BASE)
-
     handles = [
-        Patch(facecolor=BLUE, label="net gain (Band-1 ledger)"),
-        Patch(facecolor=RED, label="net loss"),
-        Patch(facecolor="none", edgecolor=OUTLINE, lw=1.4, ls=(0, (4, 2)),
-              label="dropped latent-inclusive bound (f_new = 0.5)"),
+        Patch(facecolor=BLUE, label="riders' time saved"),
+        Patch(facecolor=RED, label="riders' time lost"),
+        Line2D([], [], marker="D", ms=8, mfc=INK, mec="white", ls="none",
+               label="net of operating cost"),
     ]
-    ax.legend(handles=handles, loc="upper right", fontsize=9, frameon=False,
+    ax.legend(handles=handles, loc="lower right", fontsize=9, frameon=False,
               labelcolor=INK)
-
-    ax.set_title("Annual net rider welfare, scenarios A-G: the Band-1 ledger",
-                 fontsize=13, color=INK, pad=16, loc="left")
-    ax.text(0, 1.015, "ctf, dwell 120 s, VoT $10/h; latent bounds dropped "
-            "(measured response <= 10%: Band 1)", fontsize=9.5, color=INK2,
-            transform=ax.transAxes)
+    ax.set_title("Scenarios A-G: value to existing riders and net of operating cost, $M/yr",
+                 fontsize=12.5, color=INK, pad=18, loc="left")
+    ax.text(0, 1.02, f"first-train waits, one measured stop penalty ({stop_s:.0f} s), "
+            f"VoT ${vot:.0f}/h; induced demand not estimated", fontsize=9.5,
+            color=INK2, transform=ax.transAxes)
     fig.text(0.012, 0.012,
-             "sources: reports/scenarios_report.txt + PLAN 8.9 canonicals - B/C/G "
-             "served-only = bound - latent stream (report annualization); "
-             "G captured-only reproduces the canonical +$3.4M",
+             "source: reports/scenarios_report.txt; operating cost = car-hours x $295.07 "
+             "(NTD 2024, MTA NYCT heavy rail, fully allocated), 10-car trains",
              fontsize=8, color=INK2)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
     fig.savefig(VIZ / "scenarios_welfare.png", dpi=DPI, facecolor="white")

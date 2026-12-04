@@ -20,13 +20,15 @@ Pipeline
   1  corridor v2 (~100 s) + ScenarioLayer per day type
   2  demand 982,968 cells -> deduped shapes (cost is shape-level: choice
      computes day-level means; the hour enters only in the MC pass)
-  3  per (scen, dwell): scenario adjustment tables (memoized)
-  4  ONE option pass per (day type, scen, dwell) -> flat component matrix
-     [w1, s1, w2e, s2, tpen, kind]; the pass is wp/pm-INDEPENDENT (walks
-     and the p_campus mix are applied at sweep time)
+  3  per (scen, stop penalty): scenario adjustment tables (memoized)
+  4  ONE option pass per (day type, scen, stop penalty) -> flat component
+     matrix [w1, s1, w2e, s2, tpen, kind] + the platform codes the first-
+     train strategy groups on; the pass is wp/pm-INDEPENDENT (walks and the
+     p_campus mix are applied at sweep time)
   5  self-tests BEFORE the long passes: base anchors (session-23 known-
      good) + scenario-vs-hooked-ChoiceModel option equivalence
-  6  vectorized argmin per (scen, dt, wp, p_mult, dwell) + the E shuttle
+  6  vectorized first-train strategy cost per (scen, dt, wp, p_mult, stop
+     penalty) (--waits single: the old per-option argmin) + the E shuttle
      last-mile overlay (target-dest shapes) + the F/G 8st-endpoint
      service-substitution fallback
   7  welfare aggregation per (scen, arch, grid): delta minutes/day and $
@@ -34,18 +36,22 @@ Pipeline
      streams (B/C/G, reported at the canonical f_new = center of the
      sweep - the res rows carry no f_new dimension), the Silver door
      stream, the 8am lever table
-  8  outputs: data/processed/scenarios_results.csv,
+  8  operating-cost ledger (NTD 2024 NYCT heavy-rail cost per car-hour x
+     the car-hours each scenario adds or saves) + the D capacity check
+  9  outputs: data/processed/scenarios_results.csv,
      data/processed/scenarios_meta.json, reports/scenarios_report.txt
 
 Cost model (Wolk-style, identical world in every scenario -> like-for-like
-deltas): 1 min walk = wp min riding (swept 1-3), wait = E[H]/2, running =
-measured published times. Last mile: a campus rider (p = base[ap]*p_mult,
+deltas): 1 min walk = wp min riding (swept 1-3), wait = E[H]/2 per route,
+combined over the routes of one platform by the first-train strategy
+(scenarios.py "Waits"), running = measured published times, one stop =
+the measured stop penalty (scenarios.measure_stop_penalty, swept). Last mile: a campus rider (p = base[ap]*p_mult,
 base 8st .50/14st .20/w4 .15/canal .10) adds wp*building_walk; origin door
 walks = 0 (scenario-invariant, cancel in deltas); canal has no walkshed
 buildings so its last mile = 0.
 
 Usage: ./.venv/bin/python src/simulation/run_scenarios.py [--quick]
-       [--n8st-variant ctf|weekend|raw]
+       [--n8st-variant ctf|weekend|raw] [--waits shared|single]
 
 Session-33 additions: --n8st-variant selects the source for the 8st/prince
 night-bias re-baseline (the 4-trip 10pm local pool that B/C/G's direct 8 St
@@ -78,7 +84,16 @@ from simulation import scenarios as S  # noqa: E402
 ARCHES = ["sem_wd", "break_wd", "summer_wd", "weekend"]
 WD_ARCHES = [a for a in ARCHES if a != "weekend"]
 P_BASE = {"8st": 0.50, "14st": 0.20, "w4": 0.15, "canal": 0.10, "": 0.0}
-DULL_DEFAULT = 120.0  # s: measured per-line N planned dwell (corridor-v2 level)
+# stop-penalty sweep (seconds) around the measured value: 30 s = a bare
+# dwell, 120 s = the pre-2026-12-04 default (the N's TIMEPOINT dwell)
+STOP_SWEEP_S = (30.0, 60.0, 90.0, 120.0)
+# operating cost: NTD 2024 agency profile, MTA New York City Transit (NTD
+# ID 20008), heavy rail: operating expenses $6,500,549,691 over 22,030,472
+# vehicle (car) revenue hours = $295.07 per car-hour (fully allocated - an
+# upper bound on the marginal cost of a car-hour)
+OE_PER_CAR_HOUR = 295.07
+CARS_PER_TRAIN = 10       # 600-ft B-Division consist of 60-ft cars
+BROADWAY_LOCAL_TPH_MAX = 24.0  # signal-limited practical max (assumption)
 DTYPES = ("weekday", "weekend")
 ALIGHTS = ["8st", "14st", "w4"]
 ALIGHT_LABEL = {  # entrance labels (stops.txt) at the alight stations
@@ -103,9 +118,10 @@ def log(msg):
     print(f"[run] {msg}", flush=True)
 
 
-def make_grid(quick: bool = False):
+def make_grid(quick: bool = False, p_s: float = 45.0):
+    """p_s = the measured stop penalty (s): the headline grid point."""
     return {
-        "dwell": [DULL_DEFAULT] if quick else [20.0, 50.0, 90.0, 120.0],
+        "stop_s": [p_s] if quick else sorted({p_s, *STOP_SWEEP_S}),
         "wp": [2.0] if quick else [1.0, 2.0, 3.0],
         "pm": [1.0] if quick else [0.5, 1.0, 2.0],
         "scale": [1.0] if quick else [0.8, 1.0, 1.2],
@@ -114,13 +130,13 @@ def make_grid(quick: bool = False):
     }
 
 
-def uses_dwell(scen: str) -> bool:
+def uses_stop(scen: str) -> bool:
     spec = S.SCENARIOS[scen]
     return bool(spec["new_N_stops"] or spec["kill"])
 
 
-def dw_grid(scen: str, grid: dict) -> list:
-    return grid["dwell"] if uses_dwell(scen) else [None]
+def st_grid(scen: str, grid: dict) -> list:
+    return grid["stop_s"] if uses_stop(scen) else [None]
 
 
 def annual_weight(arch: str) -> float:
@@ -188,7 +204,8 @@ def options_pass(layer, sview, scen, tab):
     aug = layer.augment.get(scen)
     n = len(sview)
     nopts = np.zeros(n, dtype=np.int32)
-    blocks, r1a, r2a, nodea, dira = [], [], [], [], []
+    blocks, r1a, r2a, nodea, dira, p1a, p2a = [], [], [], [], [], [], []
+    E = layer.base._E
     for i in range(n):
         row = sview.iloc[i]
         o_set, d_set = set_labels(row, aug)
@@ -206,22 +223,131 @@ def options_pass(layer, sview, scen, tab):
             r2a.extend(o["r2"] for o in opts)
             nodea.extend(o["node"] for o in opts)
             dira.extend(o["dir"] for o in opts)
+            # platform codes for the first-train strategy: r1 at the origin
+            # key, r2 at the transfer node (-1 for direct options)
+            ok = E(row["o_key"])
+            p1a.extend(layer.plat_code(o["r1"], ok) for o in opts)
+            p2a.extend(layer.plat_code(o["r2"], E(("N", o["node"])))
+                       if o["kind"] == 1 else -1 for o in opts)
     comp = (np.vstack(blocks).astype(np.float32) if blocks
             else np.zeros((0, 6), dtype=np.float32))
+    r1 = np.array(r1a, dtype=object)
+    node = np.array(nodea, dtype=object)
+    rcode = {rt: k for k, rt in enumerate(layer.c.routes)}
+    ncode = {nd: k for k, nd in enumerate(S.NODE_BASE_STOPS)}
     return dict(nopts=nopts, off=np.r_[0, np.cumsum(nopts)].astype(np.int64),
                 comp=comp,
-                r1=np.array(r1a, dtype=object),
+                r1=r1,
                 r2=np.array(r2a, dtype=object),
-                node=np.array(nodea, dtype=object),
-                dir=np.array(dira, dtype=np.int8))
+                node=node,
+                dir=np.array(dira, dtype=np.int8),
+                r1c=np.array([rcode[x] for x in r1a], dtype=np.int64),
+                nodec=np.array([-1 if x is None else ncode[x] for x in nodea],
+                               dtype=np.int64),
+                p1=np.array(p1a, dtype=np.int64),
+                p2=np.array(p2a, dtype=np.int64))
+
+
+def _group_starts(*cols):
+    """Segment starts of a frame already sorted on cols."""
+    n = len(cols[0])
+    chg = np.zeros(n, dtype=bool)
+    chg[0] = True
+    for c in cols:
+        chg[1:] |= c[1:] != c[:-1]
+    return np.flatnonzero(chg)
+
+
+def _common_lines_groups(gcols, w, c, kw: float = 1.0):
+    """Vectorized ScenarioLayer.common_lines over groups: rows sorted by
+    (group, c, w); E = min over prefixes of (1 + cumsum c/w) / cumsum 1/w,
+    the cumsums run row-by-row inside each group (exact, no cross-group
+    cancellation); kw = the weight on waiting (1 = like riding). Returns
+    (index of each group's first sorted row into the INPUT arrays, E per
+    group)."""
+    order = np.lexsort((w, c) + tuple(reversed(gcols)))
+    gs = [g[order] for g in gcols]
+    ws, cs = w[order], c[order]
+    starts = _group_starts(*gs)
+    sizes = np.diff(np.r_[starts, len(ws)])
+    m = int(sizes.max())
+    gid = np.repeat(np.arange(len(starts)), sizes)
+    pos = np.arange(len(ws)) - np.repeat(starts, sizes)
+    inv = np.zeros((len(starts), m))
+    cw = np.zeros((len(starts), m))
+    inv[gid, pos] = 1.0 / ws
+    cw[gid, pos] = cs / ws
+    S_ = np.cumsum(inv, axis=1)
+    T_ = np.cumsum(cw, axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        E_ = (kw + T_) / S_
+    E_[np.arange(m)[None, :] >= sizes[:, None]] = np.inf
+    return order[starts], E_.min(axis=1)
+
+
+def strategy_base(pass_res, wp: float, n: int, kw: float = 1.0) -> np.ndarray:
+    """Per shape: the first-train strategy cost without the last-mile term
+    (ScenarioLayer.strategy_cost, vectorized; o/d walks are 0 in the pass).
+    inf where the shape has no option."""
+    comp = pass_res["comp"].astype(np.float64)
+    out = np.full(n, np.inf)
+    if not len(comp):
+        return out
+    w1, s1, w2e, s2, tpen, kind = (comp[:, k] for k in range(6))
+    shp = np.repeat(np.arange(n), pass_res["nopts"])
+    r1, dr = pass_res["r1c"], pass_res["dir"].astype(np.int64)
+    node, p1, p2 = pass_res["nodec"], pass_res["p1"], pass_res["p2"]
+    c2 = wp * tpen + s2
+    # stage 1 - second boarding at the node: groups (shape, r1, dir, node,
+    # r2 platform) over true transfers; zero waits are lone lines
+    tr = (kind == 1) & (w2e > 0)
+    k_shp, k_r1, k_dr, k_val, k_src = [], [], [], [], []
+    if tr.any():
+        it = np.flatnonzero(tr)
+        first, e2 = _common_lines_groups(
+            [shp[it], r1[it], dr[it], node[it], p2[it]], w2e[it], c2[it], kw)
+        src = it[first]
+        k_shp.append(shp[src]); k_r1.append(r1[src]); k_dr.append(dr[src])
+        k_val.append(s1[src] + e2); k_src.append(src)
+    lone = (kind == 1) & ~tr
+    for msk, val in ((lone, s1 + c2), (kind == 0, s1)):
+        if msk.any():
+            ii = np.flatnonzero(msk)
+            k_shp.append(shp[ii]); k_r1.append(r1[ii]); k_dr.append(dr[ii])
+            k_val.append(val[ii]); k_src.append(ii)
+    k_shp, k_r1, k_dr = (np.concatenate(x) for x in (k_shp, k_r1, k_dr))
+    k_val, k_src = np.concatenate(k_val), np.concatenate(k_src)
+    # stage 2 - continuation of each boarded (shape, r1, dir) = the min
+    order = np.lexsort((k_val, k_dr, k_r1, k_shp))
+    st = _group_starts(k_shp[order], k_r1[order], k_dr[order])
+    sel = order[st]
+    b_shp, b_c, b_src = k_shp[sel], k_val[sel], k_src[sel]
+    b_w1, b_p1, b_dr = w1[b_src], p1[b_src], k_dr[sel]
+    # stage 3 - origin: groups (shape, r1 platform, dir); zero waits alone
+    pos = b_w1 > 0
+    if pos.any():
+        ip = np.flatnonzero(pos)
+        first, e1 = _common_lines_groups([b_shp[ip], b_p1[ip], b_dr[ip]],
+                                         b_w1[ip], b_c[ip], kw)
+        np.minimum.at(out, b_shp[ip][first], e1)
+    if (~pos).any():
+        iz = np.flatnonzero(~pos)
+        np.minimum.at(out, b_shp[iz], b_c[iz])
+    return out
 
 
 def best_costs(pass_res, sview, wp: float, pm: float,
-               dw_mean: np.ndarray, p_base: np.ndarray):
-    """Vectorized argmin at sweep point (wp, pm):
-    cost = wp*tpen + wp*dw_mean*p_base*pm + w1 + s1 + w2e + s2."""
+               dw_mean: np.ndarray, p_base: np.ndarray, waits: str = "shared",
+               kw: float = 1.0):
+    """Per shape at sweep point (wp, pm): cost = the first-train strategy
+    cost (waits='shared') or the old per-option argmin (waits='single') of
+    wp*tpen + w1 + s1 + w2e + s2, plus the last-mile wp*dw_mean*p_base*pm."""
     dw_eff = wp * dw_mean * p_base * pm
     n = len(sview)
+    if waits == "shared":
+        base = strategy_base(pass_res, wp, n, kw)
+        return dict(cost=np.where(np.isfinite(base), base + dw_eff, np.inf),
+                    nopts=pass_res["nopts"])
     off, comp = pass_res["off"], pass_res["comp"]
     cost = np.full(n, np.inf)
     wait = np.zeros(n)
@@ -245,7 +371,8 @@ def best_costs(pass_res, sview, wp: float, pm: float,
 # --------------------------------------------------------------------------- #
 # last-mile overlays                                                            #
 # --------------------------------------------------------------------------- #
-def alight_best(layer, sview, scen, tab, wp, aps, which="dest"):
+def alight_best(layer, sview, scen, tab, wp, aps, which="dest",
+                waits="shared", kw=1.0):
     """Best TRANSIT cost to each alight station C for every row of sview,
     cached per unique (other-endpoint key, label-set, wp) on the layer —
     NOT recomputed per shape. which='dest': o -> C; which='origin': C -> d.
@@ -264,7 +391,7 @@ def alight_best(layer, sview, scen, tab, wp, aps, which="dest"):
         else:
             _, d_set = set_labels(row, aug)
             ck, cl = row["d_key"], tuple(d_set)
-        key = (which, ck, cl, wp, scen)
+        key = (which, ck, cl, wp, scen, waits, kw)
         ent = cache.get(key)
         if ent is None:
             ent = {}
@@ -277,10 +404,14 @@ def alight_best(layer, sview, scen, tab, wp, aps, which="dest"):
                 if which == "dest":
                     opts = layer.options(ck, nkey, scen, list(cl), list(lab),
                                          0.0, 0.0, wp, tab)
+                    okey = ck
                 else:
                     opts = layer.options(nkey, ck, scen, list(lab), list(cl),
                                          0.0, 0.0, wp, tab)
-                ent[ap] = min((o["cost"] for o in opts), default=np.inf)
+                    okey = nkey
+                ent[ap] = (layer.strategy_cost(opts, okey, wp, kw)
+                           if waits == "shared" else
+                           min((o["cost"] for o in opts), default=np.inf))
             cache[key] = ent
         for ap in aps:
             out[ap][i] = ent[ap]
@@ -288,7 +419,7 @@ def alight_best(layer, sview, scen, tab, wp, aps, which="dest"):
 
 
 def e_lastmile_delta(layer, sview, scen, arch, variant, wp, pm, dw_mean,
-                     p_base, tab):
+                     p_base, tab, waits="shared"):
     """Per shape: p * min(0, min_C[shuttle_C] - wp*dw_mean) — the E last-
     mile swap for the campus-rider fraction. 0 where the shuttle does not
     run (as-is winter break), the day types differ, or the shape has no
@@ -309,7 +440,7 @@ def e_lastmile_delta(layer, sview, scen, arch, variant, wp, pm, dw_mean,
     eligible = (p > 0) & np.isfinite(p)
     if not eligible.any():
         return np.zeros(n)
-    sub = alight_best(layer, sview, scen, tab, wp, ALIGHTS, "dest")
+    sub = alight_best(layer, sview, scen, tab, wp, ALIGHTS, "dest", waits)
     cand = None
     for ap in ALIGHTS:
         term = (sub[ap] + wp * walk[WALK_APS.index(ap), hub_i] + wait
@@ -322,7 +453,7 @@ def e_lastmile_delta(layer, sview, scen, arch, variant, wp, pm, dw_mean,
 
 
 def eightst_fallback(layer, sview, scen, wp, pm, dw_mean, p_base, tab,
-                     cur_cost):
+                     cur_cost, waits="shared", kw=1.0):
     """F/G service-substitution for 8st-endpoint shapes: a rider who cannot
     get subway to/from 8 St alights (dest-side) or first boards (origin-side)
     at 14st/w4 and walks the last stretch (14st->8st 6.06 min per the walk
@@ -339,7 +470,7 @@ def eightst_fallback(layer, sview, scen, wp, pm, dw_mean, p_base, tab,
     d8 = (sview["d_key"].to_numpy() == e8) | (sview["d_st"].to_numpy() == "8st")
     if d8.any():
         sub = alight_best(layer, sview[d8].reset_index(drop=True), scen, tab,
-                          wp, ["14st", "w4"], "dest")
+                          wp, ["14st", "w4"], "dest", waits, kw)
         last = wp * (dw_mean * p_base * pm)[d8]
         cand = None
         for ap in ("14st", "w4"):
@@ -348,13 +479,112 @@ def eightst_fallback(layer, sview, scen, wp, pm, dw_mean, p_base, tab,
         out[np.where(d8)[0]] = np.minimum(out[np.where(d8)[0]], cand)
     if o8.any():
         sub = alight_best(layer, sview[o8].reset_index(drop=True), scen, tab,
-                          wp, ["14st", "w4"], "origin")
+                          wp, ["14st", "w4"], "origin", waits, kw)
         cand = None
         for ap in ("14st", "w4"):
             t = wp * walk[i8, WALK_APS.index(ap)] + sub[ap]
             cand = t if cand is None else np.minimum(cand, t)
         out[np.where(o8)[0]] = np.minimum(out[np.where(o8)[0]], cand)
     return np.where(np.isfinite(out), out, np.inf)
+
+
+# --------------------------------------------------------------------------- #
+# operating cost                                                                #
+# --------------------------------------------------------------------------- #
+def operating_ledger(corridor, p_s: float) -> dict:
+    """Car-hours each scenario adds (+) or saves (-) per day, priced at the
+    NTD 2024 NYCT heavy-rail cost per car-hour (fully allocated). From the
+    rep-day world: weekday = 1 service day, weekend = 2 (Sat + Sun).
+      D:   (1/hw_mult - 1) x the R/W trips' running hours (frequency x2 =
+           every trip run twice; first->last call of each trip)
+      B/C/G: + p per new stop a trip of the N newly calls (a new stop lying
+           between two consecutive BMT nodes the trip calls, BMT order)
+      F/G: - p per R/W trip that called 8 St
+      E:   the shuttle is NYU's bus, not costed here (0).
+    Train-hours x CARS_PER_TRAIN = car-hours."""
+    from simulation.corridor import BMT_NODES
+    order = {n: i for i, n in enumerate(BMT_NODES)}
+    days = {"weekday": 1.0, "weekend": 2.0}
+    p_h = p_s / 3600.0
+
+    def world(dt, rt):
+        t = corridor.worlds.get(dt, {}).get(rt)
+        return t if t is not None and len(t) else None
+
+    def run_h(t):
+        tot = 0.0
+        for kd, ka in zip(t["kdep"], t["karr"]):
+            kd, ka = np.asarray(kd, float), np.asarray(ka, float)
+            if np.isfinite(kd).any() and np.isfinite(ka).any():
+                lo, hi = np.nanmin(kd), np.nanmax(ka)
+                if hi > lo:
+                    tot += (hi - lo) / 60.0
+        return tot
+
+    out = {}
+    for scen, spec in S.SCENARIOS.items():
+        per_dt = {}
+        for dt, ndays in days.items():
+            train_h, detail = 0.0, {}
+            for rt, mult in spec["hw_mult"].items():
+                t = world(dt, rt)
+                if t is not None:
+                    h = (1.0 / mult - 1.0) * run_h(t)
+                    train_h += h
+                    detail[f"{rt}_added_train_h"] = round(h / ndays, 2)
+            if spec["new_N_stops"]:
+                t = world(dt, "N")
+                n_new = 0
+                if t is not None:
+                    for nodes in t["nodes"]:
+                        called = [order[x] for x in nodes if x in order]
+                        for a, b in zip(called, called[1:]):
+                            lo, hi = min(a, b), max(a, b)
+                            n_new += sum(1 for x in spec["new_N_stops"]
+                                         if lo < order[x] < hi)
+                train_h += n_new * p_h
+                detail["N_new_stop_calls"] = round(n_new / ndays, 1)
+            if spec["kill"]:
+                n_k = 0
+                for rt in ("R", "W"):
+                    t = world(dt, rt)
+                    if t is not None:
+                        n_k += sum(1 for nodes in t["nodes"] if "8st" in nodes)
+                train_h -= n_k * p_h
+                detail["RW_8st_calls_removed"] = round(n_k / ndays, 1)
+            car_h = train_h / ndays * CARS_PER_TRAIN
+            per_dt[dt] = dict(car_h_per_day=round(car_h, 1),
+                              usd_per_day=round(car_h * OE_PER_CAR_HOUR, 0),
+                              **detail)
+        annual = (5.0 * per_dt["weekday"]["usd_per_day"]
+                  + 2.0 * per_dt["weekend"]["usd_per_day"]) / 7.0 * 365.0
+        out[scen] = dict(per_day=per_dt, usd_per_year=round(annual, 0))
+    return out
+
+
+def rw_peak_tph(corridor) -> dict:
+    """R+W trains per hour past 14 St by direction (weekday rep day): the
+    Broadway LOCAL track load that D would double."""
+    e14 = corridor._enc(("N", "14st"))
+    out = {}
+    for d in (0, 1):
+        hrs = []
+        for rt in ("R", "W"):
+            km = corridor._keymat("weekday", rt, d)
+            if km["n"] == 0:
+                continue
+            e, idx, kmax = km["enc"], np.arange(km["kmax"]), km["kmax"]
+            p = e == e14
+            pos = np.where(p, idx[None, :], kmax).min(axis=1)
+            has = p.any(axis=1)
+            dep = km["dep"][np.where(has)[0], pos[has]]
+            hrs.extend(((dep[np.isfinite(dep)] % 1440) // 60).astype(int))
+        cnt = np.bincount(np.asarray(hrs, dtype=int), minlength=24) if hrs \
+            else np.zeros(24, dtype=int)
+        h = int(np.argmax(cnt))
+        out[f"dir{d}"] = dict(peak_hour=h, base_tph=int(cnt[h]),
+                              d_tph=int(2 * cnt[h]))
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -419,8 +649,9 @@ def run_selftests(corridor, layers, shapes_all, meta):
     for scen in ("B", "C", "F", "G"):
         for dt in DTYPES:
             layer = layers[dt]
-            tab120 = layer.tables(scen, 120.0)
-            mref = ChoiceModel(corridor, layer.hooks(scen, 120.0),
+            p_st = layer.stop_pen["p_s"]
+            tab120 = layer.tables(scen, p_st)
+            mref = ChoiceModel(corridor, layer.hooks(scen, p_st),
                                day_type=dt, verbose=False)
             aug = layer.augment.get(scen)
             E = layer.base._E
@@ -478,7 +709,34 @@ def run_selftests(corridor, layers, shapes_all, meta):
             detail[f"{scen}/{dt}"] = bad
     res["equivalence_mismatches"] = bad_total
     res["equivalence_detail"] = detail
-    res["ok"] = bool(res["anchors_ok"] and bad_total == 0)
+    # (c) first-train strategy: the vectorized pass (strategy_base) must
+    # equal the per-shape reference (ScenarioLayer.strategy_cost), and can
+    # never cost MORE than the best single option (a lone route is w + c)
+    sv = shapes_all[shapes_all["dt"] == "weekday"].head(1500) \
+        .reset_index(drop=True)
+    worst, above = 0.0, 0
+    for scen in ("A", "B", "D", "F"):
+        tabx = lw.tables(scen, None)
+        pr = options_pass(lw, sv, scen, tabx)
+        vec = strategy_base(pr, 2.0, len(sv))
+        aug = lw.augment.get(scen)
+        for i in range(len(sv)):
+            row = sv.iloc[i]
+            o_set, d_set = set_labels(row, aug)
+            opts = lw.options(row["o_key"], row["d_key"], scen, o_set, d_set,
+                              0.0, 0.0, 2.0, tabx)
+            ref = lw.strategy_cost(opts, row["o_key"], 2.0)
+            single = min((o["cost"] for o in opts), default=np.inf)
+            if np.isfinite(ref) != np.isfinite(vec[i]):
+                worst = np.inf
+            elif np.isfinite(ref):
+                worst = max(worst, abs(ref - vec[i]))
+                above += int(ref > single + 1e-9)
+    res["strategy_max_abs_diff_min"] = float(worst)
+    res["strategy_above_single"] = int(above)
+    res["strategy_ok"] = bool(worst < 1e-3 and above == 0)
+    res["ok"] = bool(res["anchors_ok"] and bad_total == 0
+                     and res["strategy_ok"])
     return res
 
 
@@ -507,7 +765,26 @@ def write_report(path, meta_out, res, lever, showcase_cells, silver_rows,
     # used grid[...][0] (the minimum corner) in full mode.
     wp_h, pm_h = center(grid["wp"], 2.0), center(grid["pm"], 1.0)
     sc_h, vo_h = center(grid["scale"], 1.0), center(grid["vot"], 10.0)
-    w(f"HEADLINE WELFARE (grid point: dwell 120 s, wp {wp_h:g}, "
+    sp = meta_out["stop_penalty"]
+    st_h = sp["p_s"]
+    w(f"WAITS: {meta_out['waits']} ("
+      + ("first train among the routes of one platform - scenarios.py 'Waits'"
+         if meta_out["waits"] == "shared" else
+         "each option waits for its own route - the pre-2026-12-04 model")
+      + ")")
+    w(f"STOP PENALTY: {st_h:.1f} s/stop, measured: (R/W local - N/Q express) "
+      f"dep->dep per local stop, weekday 06-22 h")
+    for b, v in sp["blocks"].items():
+        dd = "; ".join(f"{k} local {x['local_min']:.2f} (n={x['n_local']}) vs "
+                       f"express {x['express_min']:.2f} (n={x['n_express']}) "
+                       f"-> {x['p_min'] * 60:.0f} s"
+                       for k, x in v["per_dir"].items() if x["p_min"] is not None)
+        w(f"  {b:11s} {v['p_min'] * 60:5.1f} s   [{dd}]"
+          + ("   <- used" if b == "34st-14st" else "   (cross-check)"))
+    w(f"  sweep {', '.join(f'{x:g}' for x in grid['stop_s'])} s; the same "
+      f"value prices an added (B/C/G) and a removed (F/G) stop")
+    w("")
+    w(f"HEADLINE WELFARE (grid point: stop penalty {st_h:g} s, wp {wp_h:g}, "
       f"p_campus x{pm_h:g}, through-scale {sc_h:g}, VoT ${vo_h:g}/h; "
       f"annualized (5*mean(wd)+2*we)/7)")
     hdr = (f"  {'scen':6s}{'arch':10s}{'dmin/day':>12s}{'$/day':>9s}"
@@ -515,12 +792,12 @@ def write_report(path, meta_out, res, lever, showcase_cells, silver_rows,
     w(hdr)
     w("  " + "-" * (len(hdr) - 2))
     def fmt_row(r):
-        dw_def = 120.0 if uses_dwell(r.scenario) else "na"
+        dw_def = st_h if uses_stop(r.scenario) else "na"
         if (abs(r.wp - wp_h) < 1e-9
                 and abs(r.p_mult - pm_h) < 1e-9
                 and abs(r.through_scale - sc_h) < 1e-9
                 and abs(r.vot - vo_h) < 1e-9
-                and str(r.dwell_s) == str(dw_def)):
+                and str(r.stop_s) == str(dw_def)):
             annual = (r.dusd_per_day * annual_weight(r.archetype)
                       + r.latent_usd_per_day
                       * (5.0 / 7.0 if r.archetype != "weekend" else 0.0))
@@ -529,6 +806,56 @@ def write_report(path, meta_out, res, lever, showcase_cells, silver_rows,
               f"{r.latent_usd_per_day:14.0f}{annual:12.0f}")
     for r in res.itertuples():
         fmt_row(r)
+    w("")
+    # ---- existing riders vs operating cost (the headline grid point)
+    led = meta_out["operating_ledger"]
+    w("NET OF OPERATING COST (existing riders, headline grid point; operating")
+    w(f"cost = car-hours added (+) or saved (-) x ${OE_PER_CAR_HOUR:.2f}/car-hour,")
+    w("NTD 2024 MTA NYCT heavy rail, fully allocated; "
+      f"{CARS_PER_TRAIN}-car trains; $M/yr)")
+    hdr2 = (f"  {'scen':6s}{'riders $M/yr':>14s}{'car-h/wkday':>13s}"
+            f"{'op cost $M/yr':>15s}{'net $M/yr':>11s}{'break-even VoT':>16s}")
+    w(hdr2)
+    w("  " + "-" * (len(hdr2) - 2))
+    for scen in S.SCENARIO_ORDER:
+        dw_def = st_h if uses_stop(scen) else "na"
+        rr = res[(res["scenario"] == scen) & (abs(res["wp"] - wp_h) < 1e-9)
+                 & (abs(res["p_mult"] - pm_h) < 1e-9)
+                 & (abs(res["through_scale"] - sc_h) < 1e-9)
+                 & (abs(res["vot"] - vo_h) < 1e-9)
+                 & (res["stop_s"].astype(str) == str(dw_def))]
+        if not len(rr):
+            continue
+        aw = rr["archetype"].map(annual_weight)
+        usd_yr = float((rr["dusd_per_day"] * aw).sum()) * 365.0
+        min_yr = float((rr["dmin_per_day"] * aw).sum()) * 365.0
+        op = led[scen]["usd_per_year"]
+        # break-even VoT: the value of time at which the rider minutes pay
+        # for the operating cost (only when one side gains and one pays)
+        if op > 0 and min_yr > 0:
+            be = f"${op / (min_yr / 60.0):,.0f}/h"
+        elif op < 0 and min_yr < 0:
+            be = f"${op / (min_yr / 60.0):,.0f}/h"
+        else:
+            be = "--"
+        w(f"  {scen:6s}{usd_yr / 1e6:14.1f}"
+          f"{led[scen]['per_day']['weekday']['car_h_per_day']:13.0f}"
+          f"{op / 1e6:15.1f}{(usd_yr - op) / 1e6:11.1f}{be:>16s}")
+    cap = meta_out["capacity_rw_14st"]
+    kw2 = meta_out.get("sensitivity_wait_x2") or {}
+    if kw2:
+        w("  waiting valued at 2x riding (USDOT out-of-vehicle rule), riders $M/yr: "
+          + ", ".join(f"{k} {v['usd_per_year'] / 1e6:+.1f}" for k, v in kw2.items()
+                      if k != "A"))
+    w("  break-even VoT: the value of an hour at which the rider time just pays")
+    w("  the operating cost (F/G: the hour value below which the cost saving")
+    w("  outweighs the riders' loss). For scale: USDOT BCA guidance (2025")
+    w("  update, 2023 $) values personal travel time at $19.40/h.")
+    w("  D capacity: R+W trains/hour past 14 St on the Broadway local track, "
+      "weekday peak hour: " + "; ".join(
+          f"{k} {v['base_tph']} -> {v['d_tph']} under D ({v['peak_hour']:02d}h)"
+          for k, v in cap.items())
+      + " - check signal and terminal capacity before treating D as buildable")
     w("")
     w("8AM LEVER COMPARISON (expected wait at 8 St per lever, min; shuttle =")
     w("session-11 715B-hub median; the 8am MC showcase is in scenarios_meta)")
@@ -583,19 +910,29 @@ def main():
                          "the owner's ~33 min; weekend = measured all-day "
                          "weekend N local (36.35) - sensitivity; raw = "
                          "pre-session-33 (the 4-trip 10pm pool, 42.29)")
+    ap.add_argument("--waits", choices=["shared", "single"], default="shared",
+                    help="shared = the first-train strategy over the routes "
+                         "of one platform (canonical since 2026-12-04); "
+                         "single = the pre-fix per-option minimum (each "
+                         "option waits for its own route)")
     args = ap.parse_args()
     t0 = time.time()
-    grid = make_grid(args.quick)
-    log(f"grid: {grid}")
-    wp_c, pm_c = center(grid["wp"], 2.0), center(grid["pm"], 1.0)
-    sc_c, vo_c = center(grid["scale"], 1.0), center(grid["vot"], 10.0)
-    fn_c = center(grid["f_new"], 0.5)
 
     # ------------------------------------------------------------- corridor
     log("building corridor v2 (measured rep-day world) ...")
     t1 = time.time()
     corridor = Corridor(verbose=True)
     log(f"corridor built in {time.time() - t1:.0f}s")
+    stop_pen = S.measure_stop_penalty(corridor)
+    p_s = stop_pen["p_s"]
+    log(f"stop penalty (measured, timetable): {p_s:.1f} s/stop "
+        + "; ".join(f"{b}: {v['p_min'] * 60:.1f} s" for b, v in
+                    stop_pen["blocks"].items() if v["p_min"] is not None))
+    grid = make_grid(args.quick, p_s)
+    log(f"grid: {grid}   waits: {args.waits}")
+    wp_c, pm_c = center(grid["wp"], 2.0), center(grid["pm"], 1.0)
+    sc_c, vo_c = center(grid["scale"], 1.0), center(grid["vot"], 10.0)
+    fn_c = center(grid["f_new"], 0.5)
 
     meta = S.load_meta()
     tab, m0 = S.load_demand(corridor)
@@ -635,7 +972,9 @@ def main():
     log(f"self-tests in {time.time() - t1:.1f}s: ok={selftest['ok']} "
         f"anchors_ok={selftest['anchors_ok']} "
         f"mismatches={selftest['equivalence_mismatches']} "
-        f"{selftest['equivalence_detail']}")
+        f"{selftest['equivalence_detail']} strategy: max|vec-ref|="
+        f"{selftest['strategy_max_abs_diff_min']:.2e} min, above-single="
+        f"{selftest['strategy_above_single']}")
     if not selftest["ok"]:
         log("WARNING: self-test gate FAILED - the scenario primitives are not")
         log("like-for-like with the real hooked model; do not quote results.")
@@ -645,7 +984,7 @@ def main():
     tables = {}
     for dt, layer in layers.items():
         for scen in S.SCENARIO_ORDER:
-            for dw in dw_grid(scen, grid):
+            for dw in st_grid(scen, grid):
                 tables[(dt, scen, dw)] = layer.tables(scen, dw)
     log(f"tables in {time.time() - t1:.1f}s ({len(tables)} built)")
 
@@ -654,13 +993,13 @@ def main():
     pass_cache, n_pass = {}, 0
     for dt, layer in layers.items():
         for scen in S.SCENARIO_ORDER:
-            for dw in dw_grid(scen, grid):
+            for dw in st_grid(scen, grid):
                 t1p = time.time()
                 pass_cache[(dt, scen, dw)] = options_pass(
                     layer, shapes[dt], scen, tables[(dt, scen, dw)])
                 pr = pass_cache[(dt, scen, dw)]
                 n_pass += 1
-                log(f"  pass {dt:8s} {scen:5s} dw={str(dw):>5s}: "
+                log(f"  pass {dt:8s} {scen:5s} stop={str(dw):>5s}: "
                     f"{time.time() - t1p:.1f}s  {int(pr['nopts'].sum()):,} options"
                     f"  unserved={int((pr['nopts'] == 0).sum()):,}")
     log(f"option passes done in {time.time() - t1:.0f}s ({n_pass} passes)")
@@ -673,17 +1012,17 @@ def main():
         dw_mean = sview["dw_mean"].to_numpy(float)
         p_base = sview["ap"].map(P_BASE).to_numpy(float)
         for scen in S.SCENARIO_ORDER:
-            for dw in dw_grid(scen, grid):
+            for dw in st_grid(scen, grid):
                 for wp in grid["wp"]:
                     for pm in grid["pm"]:
                         bc = best_costs(pass_cache[(dt, scen, dw)], sview,
-                                        wp, pm, dw_mean, p_base)
+                                        wp, pm, dw_mean, p_base, args.waits)
                         cost = bc["cost"]
                         if S.SCENARIOS[scen]["kill"]:
                             cost = eightst_fallback(layer, sview, scen, wp, pm,
                                                     dw_mean, p_base,
                                                     tables[(dt, scen, dw)],
-                                                    bc["cost"])
+                                                    bc["cost"], args.waits)
                         best[(scen, dt, wp, pm, dw)] = dict(
                             bc, cost=cost)
     log(f"best-cost assembly in {time.time() - t1:.0f}s")
@@ -695,7 +1034,7 @@ def main():
     for scen in S.SCENARIO_ORDER:
         spec = S.SCENARIOS[scen]
         for arch in ARCHES:
-            for dw in dw_grid(scen, grid):
+            for dw in st_grid(scen, grid):
                 for wp in grid["wp"]:
                     for pm in grid["pm"]:
                         for scale in grid["scale"]:
@@ -721,7 +1060,8 @@ def main():
                                                 sview["dw_mean"].to_numpy(float),
                                                 sview["ap"].map(P_BASE).to_numpy(
                                                     float),
-                                                tables[(dt, scen, dw)])
+                                                tables[(dt, scen, dw)],
+                                                args.waits)
                                         cs = cs + e_delta_cache[ck]
                                     # infeasibility rules: A infeasible -> 0
                                     # benefit (no WTP evidence for captured
@@ -738,7 +1078,7 @@ def main():
                                     dstu += float((sa * delta).sum())
                                 res_rows.append(dict(
                                     scenario=scen, archetype=arch,
-                                    dwell_s=("na" if dw is None else dw),
+                                    stop_s=("na" if dw is None else dw),
                                     wp=wp, p_mult=pm, through_scale=scale,
                                     vot=vot,
                                     dmin_per_day=dmin,
@@ -748,6 +1088,51 @@ def main():
     res = pd.DataFrame(res_rows)
     log(f"welfare aggregation in {time.time() - t1:.0f}s "
         f"({len(res):,} result rows)")
+
+    # ------------------------------ sensitivity: waiting valued at 2x riding
+    # (USDOT BCA guidance values walking/waiting/transfer time at twice the
+    # in-vehicle rate). Headline grid point only; existing riders; E is
+    # skipped (its shuttle overlay waits are not re-weighted).
+    sens_kw2 = {}
+    if args.waits == "shared":
+        t1 = time.time()
+        kw = 2.0
+        bk = {}
+        for dt, layer in layers.items():
+            sview = shapes[dt]
+            dwm = sview["dw_mean"].to_numpy(float)
+            pb = sview["ap"].map(P_BASE).to_numpy(float)
+            for scen in S.SCENARIO_ORDER:
+                if S.SCENARIOS[scen]["shuttle"]:
+                    continue
+                st = p_s if uses_stop(scen) else None
+                c = best_costs(pass_cache[(dt, scen, st)], sview, wp_c, pm_c,
+                               dwm, pb, "shared", kw)["cost"]
+                if S.SCENARIOS[scen]["kill"]:
+                    c = eightst_fallback(layer, sview, scen, wp_c, pm_c, dwm,
+                                         pb, tables[(dt, scen, st)], c,
+                                         "shared", kw)
+                bk[(scen, dt)] = c
+        for scen in S.SCENARIO_ORDER:
+            if S.SCENARIOS[scen]["shuttle"]:
+                continue
+            per_arch = {}
+            for arch in ARCHES:
+                dmin = 0.0
+                for dt in DTYPES:
+                    sid = shapes[dt]["sid"].to_numpy()
+                    ra = rides_arch[arch].reindex(sid).fillna(0.0).to_numpy() * sc_c
+                    ca, cs = bk[("A", dt)], bk[(scen, dt)]
+                    with np.errstate(invalid="ignore"):
+                        delta = np.where(np.isfinite(ca) & np.isfinite(cs), ca - cs,
+                                         np.where(np.isfinite(ca), -ca, 0.0))
+                    dmin += float((ra * delta).sum())
+                per_arch[arch] = dmin
+            yr_min = sum(per_arch[a] * annual_weight(a) for a in ARCHES) * 365.0
+            sens_kw2[scen] = dict(min_per_day=per_arch, min_per_year=yr_min,
+                                  usd_per_year=yr_min * vo_c / 60.0)
+        log(f"wait-x2 sensitivity in {time.time() - t1:.0f}s: " + ", ".join(
+            f"{k} ${v['usd_per_year'] / 1e6:+.1f}M/yr" for k, v in sens_kw2.items()))
 
     # ---------------------------------------------------------- latent
     # B/C/G weekday-day latent: session-11 S-stream hourly counts x the 8st
@@ -770,7 +1155,7 @@ def main():
             hourly_b = np.array([sstream[sname][str(h)][0] for h in range(6, 22)])
             hourly_a = np.array([sstream[sname][str(h)][1] for h in range(6, 22)])
             for arch in WD_ARCHES:
-                for dw in grid["dwell"]:
+                for dw in grid["stop_s"]:
                     for wp in grid["wp"]:
                         for pm in grid["pm"]:
                             for vot in grid["vot"]:
@@ -805,7 +1190,7 @@ def main():
                                             * float(nside.sum())
                                     lat_rows.append(dict(
                                         scenario=scen, s_stream=sname,
-                                        archetype=arch, dwell_s=dw, wp=wp,
+                                        archetype=arch, stop_s=dw, wp=wp,
                                         p_mult=pm, vot=vot, f_new=fn,
                                         latent_min_per_day=dmin_lat,
                                         latent_usd_per_day=dmin_lat * vot / 60.0))
@@ -818,19 +1203,19 @@ def main():
         # NOT a sum over the sweep (the benefit is linear in f_new, so a
         # sum over {0.25, 0.5, 0.75} would triple-count it: 3x the center).
         piv = (latent[latent["f_new"] == fn_c]
-               .groupby(["scenario", "archetype", "dwell_s", "wp",
+               .groupby(["scenario", "archetype", "stop_s", "wp",
                          "p_mult", "vot"], as_index=False)[
                    ["latent_min_per_day", "latent_usd_per_day"]].sum())
         lat_map = {}
         for r in piv.itertuples():
-            lat_map[(r.scenario, r.archetype, r.dwell_s, r.wp, r.p_mult,
+            lat_map[(r.scenario, r.archetype, r.stop_s, r.wp, r.p_mult,
                       r.vot)] = (r.latent_min_per_day, r.latent_usd_per_day)
         res["latent_min_per_day"] = [
-            lat_map.get((r.scenario, r.archetype, r.dwell_s, r.wp, r.p_mult,
+            lat_map.get((r.scenario, r.archetype, r.stop_s, r.wp, r.p_mult,
                           r.vot), (0.0, 0.0))[0]
             for r in res.itertuples()]
         res["latent_usd_per_day"] = [
-            lat_map.get((r.scenario, r.archetype, r.dwell_s, r.wp, r.p_mult,
+            lat_map.get((r.scenario, r.archetype, r.stop_s, r.wp, r.p_mult,
                           r.vot), (0.0, 0.0))[1]
             for r in res.itertuples()]
     log(f"latent streams done in {time.time() - t1:.1f}s ({len(latent):,} rows)")
@@ -841,7 +1226,7 @@ def main():
         row = []
         for scen in S.SCENARIO_ORDER:
             stab = tables[("weekday", scen,
-                           DULL_DEFAULT if uses_dwell(scen) else None)]
+                           p_s if uses_stop(scen) else None)]
             hs = [layers["weekday"].headway(line, d,
                                             layers["weekday"].base._E(("N", "8st")),
                                             scen, stab) for d in (0, 1)]
@@ -867,7 +1252,7 @@ def main():
         rows = {}
         for scen in S.SCENARIO_ORDER:
             stab = tables[("weekday", scen,
-                           DULL_DEFAULT if uses_dwell(scen) else None)]
+                           p_s if uses_stop(scen) else None)]
             # 14st->8st uses the stops.txt labels (the real 602->16 cell);
             # the silver cell uses the choice-__main__ anchor call;
             # 8st->14st is the same pair with the ORIENTATION flipped
@@ -902,11 +1287,17 @@ def main():
                                              0.0, dwalk, 2.0, stab)
             if opts:
                 b = min(opts, key=lambda o: o["cost"])
+                # first-train strategy cost (o walk 0; the d walk added)
+                opts0 = layers["weekday"].options(okey, dkey, scen, o_set,
+                                                  d_set, 0.0, 0.0, 2.0, stab)
+                strat = layers["weekday"].strategy_cost(opts0, okey, 2.0) \
+                    + 2.0 * dwalk
                 rows[scen] = (f"cost={b['cost']:.2f} best={b['r1']}"
                               f"{'->' + b['r2'] if b['r2'] else ''}"
                               f"{'@' + b['node'] if b['node'] else ''} "
                               f"(wait {b['w1'] + (b['w2'] if b['r1'] != b['r2'] else 0):.1f}"
-                              f" ride {b['s1'] + b['s2']:.1f})")
+                              f" ride {b['s1'] + b['s2']:.1f})"
+                              f"   first-train strategy cost={strat:.2f}")
             else:
                 rows[scen] = "UNSERVED"
         showcase_cells[name] = rows
@@ -935,7 +1326,7 @@ def main():
     silver_rows = []
     for scen in S.SCENARIO_ORDER:
         wp = 1.0  # session 33: clock time (the welfare grid keeps wp_c = 2)
-        dw = DULL_DEFAULT if uses_dwell(scen) else None
+        dw = p_s if uses_stop(scen) else None
         stab = tables[("weekday", scen, dw)]
         per_branch, bits = {}, []
         for br in silver["branches"]:
@@ -990,7 +1381,7 @@ def main():
                        f"{tail}")
             ow = lw.base.alight_walk(bap)
             mref = ChoiceModel(corridor, lw.hooks(scen, dw if dw is not None
-                                                  else DULL_DEFAULT),
+                                                  else p_s),
                                day_type="weekday", walk_penalty=1.0,
                                verbose=False)  # wp 1 = clock time (session 33)
             akey = lw.base._E(("N", bap))
@@ -1028,12 +1419,19 @@ def main():
                         & (latent["f_new"] == fn_c)
                         & (latent["wp"] == wp_c)
                         & (latent["p_mult"] == pm_c)
-                        & (latent["dwell_s"] == 120.0)].itertuples():
+                        & (latent["stop_s"] == p_s)].itertuples():
             latent_summary.append(
                 [f"{r.scenario} {r.s_stream:9s} {r.archetype:9s} "
                  f"latent={r.latent_min_per_day:9.0f} min/day "
                  f"(${r.latent_usd_per_day:8.0f}/day)"])
     log("latent summary done")
+
+    # ------------------------------------------- operating cost + capacity
+    ledger = operating_ledger(corridor, p_s)
+    cap = rw_peak_tph(corridor)
+    log("operating ledger ($M/yr, + = cost): " + ", ".join(
+        f"{k} {v['usd_per_year'] / 1e6:+.2f}" for k, v in ledger.items()))
+    log(f"R+W peak tph past 14 St: {cap}")
 
     # -------------------------------------------------------------- out
     os.makedirs(os.path.join(PROJECT, "data", "processed"), exist_ok=True)
@@ -1044,8 +1442,8 @@ def main():
     key_stats = {}
     for scen in S.SCENARIO_ORDER:
         r = res[(res["scenario"] == scen) & (res["vot"] == vo_c)
-                & ((res["dwell_s"].astype(str) == "120.0")
-                   | (res["dwell_s"].astype(str) == "na"))]
+                & ((res["stop_s"].astype(str) == str(p_s))
+                   | (res["stop_s"].astype(str) == "na"))]
         if not len(r):
             continue
         v = r["dusd_per_day"].to_numpy()
@@ -1061,7 +1459,7 @@ def main():
     # Must be computed BEFORE the caveats list, which interpolates it.
     unserved = {}
     for dt in DTYPES:
-        pr = pass_cache[(dt, "A", dw_grid("A", grid)[0])]
+        pr = pass_cache[(dt, "A", st_grid("A", grid)[0])]
         nsh = int((pr["nopts"] == 0).sum())
         if nsh:
             us_rides = float(shapes[dt].loc[pr["nopts"] == 0, "rides"].sum())
@@ -1087,7 +1485,13 @@ def main():
          "the base model (anchors, scenario A) and the R/W kill side (F) are untouched"),
         f"base-A service coverage: {unserved['weekday']['share_of_rides']:.1%} of weekday rides / {unserved['weekend']['share_of_rides']:.1%} of weekend rides are structurally unserved in EVERY scenario (the 424-complex demand grid spans all of NYC; the model is direct-or-one-transfer over the 11-node BMT corridor, and node keys like '34st' conflate the Herald/Penn station complexes, so a complex's own route label can fail to match its resolved key's measured callers) - these cancel in scenario deltas and only bound absolute levels; see DATA_DICTIONARY use_stops.json (Session 18: the 32-stop node slice alone left 95.8% unserved)",
         "day-level expected waits; the 8am/5pm Monte-Carlo showcase (mc_size 300, seed 20261030) is the hour-filtered view (the day-vs-peak wait difference is ~10-20% on the BMT locals)",
-        "legs into zero-arrival stops (8st/14st/49st) use the corridor-v2 dep->dep - dwell synthesis (per-line medians); the dwell sweep {20,50,90,120 s} covers the uncertainty and only B/C/F/G depend on it (120 s = the measured per-line N level)",
+        ("waits (" + args.waits + "): " + (
+            "riders board the FIRST train among the attractive routes of one platform (the common-lines optimal strategy, at the origin and at the transfer node; one platform = the same GTFS base stop id at the key, per direction). Each route's wait stays E[H]/2 and the set's wait is 1/sum(1/w), i.e. evenly interleaved services; independent random phasing would wait somewhat longer. Waiting is valued like riding (1x); USDOT guidance values out-of-vehicle time at 2x, which would raise D (a pure wait cut)"
+            if args.waits == "shared" else
+            "each option waits for its own route (pre-2026-12-04 model): a rider who could take the R or the W is charged the wait for one of them, which overstates waits wherever routes share a platform")),
+        (f"one stop = {p_s:.1f} s, measured from the published timetable (scenarios.measure_stop_penalty: R/W local vs N/Q express on 34 St<->14 St); swept {', '.join(f'{x:g}' for x in grid['stop_s'])} s. The same value prices a stop the N gains (B/C/G) and a stop the R/W lose (F/G). Before 2026-12-04 the cost was the N's 120 s timetable-station dwell plus a slowdown term that came out ~-0.05 min (a half-leg compared with a whole leg, minutes divided by 60)"),
+        (f"operating cost: car-hours x ${OE_PER_CAR_HOUR:.2f} (NTD 2024 NYCT heavy rail operating expense per vehicle revenue hour, fully allocated - an upper bound on the marginal cost), {CARS_PER_TRAIN}-car trains; D runs every R/W trip twice; B/C/G add p per new N call, F/G save p per R/W 8 St call. Capital (extra trainsets for D) is not counted. The 2x VoT for waiting time and crowding are not in the rider side"),
+        "legs into zero-arrival stops (8st/14st/49st) use the corridor-v2 dep->dep - dwell synthesis (per-line medians): a constant bias identical in every scenario (cancels in deltas)",
         "through-stream seasonality = the coarse 2025-target index proxy (swept 0.8-1.2); origin door walks = 0 (scenario-invariant, cancel in deltas); 1 min walk = wp min riding (swept 1-3)",
         "B/C create dir-1 8st service the measured world lacks; where no local sample exists the running is proxied by the reverse-direction block (the 14st<->8st block is 0.67 min flat in both directions). The real hooked model cannot express these segments, so the self-test matches on the shared option set and classifies the extras (all N-new-stop family)",
         "rider options are LABEL-filtered: a route must be in the endpoint entrance label AND physically call it (choice.py options_for: measured service sets feasibility/running, the label sets what the rider knows). The 8 St label '(R,W)' hides the measured Q sliver (21 trips/dir) and N sliver (4 trips, dir0) from 8 St-dest riders in the base - so F (Wolk kill) leaves 8 St-dest riders with ZERO labeled subway options (the Q sliver was never in their option set; it only appears in label-less service-level views like the 8am lever table) and the documented 14st-alight + 6.06-min walk fallback applies. Verified 2026-11-02 on a sample 8 St-dest OD: A = 12 options (no direct N) -> F = 0. Also verified: 100% of rep-day weekend N stops at 8 St (213/213 trips/dir), so B/C's weekend benefit is a SIGNAGE-REVELATION effect (16 -> 22 options, best 38.3 -> 34.2 min), not new physical service",
@@ -1102,9 +1506,20 @@ def main():
     # (unserved = base-A coverage, computed above before the caveats list)
     meta_out = dict(
         built=time.strftime("%Y-%m-%d %H:%M:%S"),
-        version="scenarios v1.1 (session 33: 8st night-bias rebaseline + clock-time silver stream)",
+        version=("scenarios v1.2 (2026-12-04: measured stop penalty, "
+                 "first-train waits, operating-cost ledger)"),
         git_tip=os.popen("git rev-parse --short HEAD").read().strip(),
         n8st_variant=args.n8st_variant,
+        waits=args.waits,
+        stop_penalty=stop_pen,
+        operating_ledger=ledger,
+        operating_cost_params=dict(
+            oe_per_car_hour=OE_PER_CAR_HOUR, cars_per_train=CARS_PER_TRAIN,
+            source="NTD 2024 Annual Agency Profile, MTA New York City Transit "
+                   "(NTD ID 20008), heavy rail: OE $6,500,549,691 / VRH "
+                   "22,030,472"),
+        capacity_rw_14st=cap,
+        sensitivity_wait_x2=sens_kw2,
         n8_rebaseline={dt: layers[dt].n8_rebaseline for dt in DTYPES},
         grid=grid, quick=bool(args.quick),
         n_cells=int(len(tab)), n_shapes=int(len(shapes_all)),

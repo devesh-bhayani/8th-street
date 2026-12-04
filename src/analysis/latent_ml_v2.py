@@ -1,6 +1,18 @@
 #!/usr/bin/env python
 """Act Two Part Two — v2 latent-ML: FIRST-ORDER add-service DID on the mid-2026 re-plan star-slice.
 
+!! CORRECTION 2026-12-04 (PLAN section 8.12) — READ FIRST
+  The "mid-2026 re-plan" below was a misidentification. The MTA's published schedules show the
+  W serving every W-"treated" station, the R serving every R-"treated" station, and W trips
+  running to 86 St (79) in every month of 2025 and 2026 (analysis/service_continuity.py); the
+  "44-stop" W is the W's long-standing rush-hour Brooklyn run and the 45-stop R is the regular
+  R. Every estimate this script produces is therefore a comparison between stations whose W/R
+  service did NOT change — a placebo comparison, not an add-service elasticity. The owner rule
+  is disabled (TREATMENT_IS_SERVICE_CHANGE = False), and the cell-clustered CIs understate
+  station-level uncertainty (analysis/placebo_in_space.py: 81% of no-treatment stations would
+  be called significant). The code and verification protocol remain reusable for a REAL
+  service change, with station-level (placebo-in-space) inference.
+
 WHAT THIS IS
   v1 measured the re-plan's SECONDER-ORDER effect at 8 St/14 St/Canal (stops the W was ALREADY
   serving — its change = trip times + the express 23/28/34 Herald-Sq detour + terminus mix,
@@ -82,6 +94,10 @@ warnings.filterwarnings("ignore")
 ROOT = "/Users/devesh_bhayani/Desktop/8th Street"
 RAW = f"{ROOT}/data/raw"
 OUT = f"{ROOT}/data/processed"
+
+# PLAN 8.12: the "treated" stations had no W/R service change, so the owner's 3-band rule has
+# no valid input. Flip only for a verified service change (check it month by month in ONE source).
+TREATMENT_IS_SERVICE_CHANGE = False
 
 USECOLS = ["timestamp", "day_of_week", "hour_of_day", "origin_station_complex_id",
            "origin_station_complex_name", "destination_station_complex_id",
@@ -403,6 +419,10 @@ def hgb_cf(panel_full: pd.DataFrame, tmask: pd.Series, post: set, nboot: int = 4
 def owner_rule(b: float, lo: float, hi: float) -> str:
     """The owner's 3-band rule (2026-11-29) on the measured % change = expm1(TE)."""
     pct, plo, phi = np.expm1(b), np.expm1(lo), np.expm1(hi)
+    if not TREATMENT_IS_SERVICE_CHANGE:
+        return ("NOT APPLICABLE - no W/R service changed at these stations (PLAN 8.12); "
+                f"placebo comparison  [point {pct:+.1%}; cell-cluster 95% {plo:+.1%} .. {phi:+.1%}, "
+                "which understates station-level uncertainty]")
 
     def band(p: float) -> int:
         return 1 if p <= 0.10 else (2 if p < 0.25 else 3)
@@ -600,6 +620,9 @@ def main():
     rep = []
     rep.append("v2 latent-ML report — the mid-2026 re-plan's FIRST-ORDER add-service response (star-slice DID)")
     rep.append(f"generated {time.strftime('%Y-%m-%d %H:%M %Z')}")
+    if not TREATMENT_IS_SERVICE_CHANGE:
+        rep.append("!! PLAN 8.12: no W/R service changed at the 'treated' stations - every estimate below is a "
+                   "placebo comparison (analysis/service_continuity.py, analysis/placebo_in_space.py).")
     rep.append("Owner decision rule (2026-11-29, verbatim): <=10% drop the ~$31M G bound (case = time savings only) · "
                "10-25% f_new=0.5 is an aggressive ceiling (scale G proportionally, combine with time savings) · "
                ">=25% G stands (latent-demand case = clear yes).")
